@@ -13,6 +13,7 @@
     "type": "module",
     "scripts": {
         "build": "tsc",
+        "build:rss": "python3 scripts/build-rss.py",
         "watch": "tsc --watch",
         "typecheck": "tsc --noEmit",
         "serve": "python3 -m http.server 8080",
