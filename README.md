@@ -8,9 +8,6 @@ The site is intentionally small: static HTML, hand-written CSS, and a single
 TypeScript entry point with no runtime dependencies. There is no site generator
 or template layer — the pages in this repository are the source.
 
-The original layout was based on
-[Sergey Panfilov's personal site](https://github.com/se-panfilov/se-panfilov.github.io).
-
 ## Structure
 
 | Path | What it is |
