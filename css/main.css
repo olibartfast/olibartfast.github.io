@@ -1,5 +1,5 @@
 @import url("https://fonts.googleapis.com/css?family=Source+Sans+Pro:300,900");
-@import url("https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;600;700&family=Share+Tech+Mono&display=swap");
+@import url("https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600&family=Chakra+Petch:wght@500;600;700&family=JetBrains+Mono:wght@400;500&family=Share+Tech+Mono&display=swap");
 @import url("https://maxcdn.bootstrapcdn.com/font-awesome/4.7.0/css/font-awesome.min.css");
 
 /* Cyberpunk palette, shared with css/site.css */
@@ -9,7 +9,12 @@
     --color-magenta: #ff2e88;
     --color-divider: #1d2a3d;
     --font-display: "Chakra Petch", "Source Sans Pro", sans-serif;
+    --font-body: "Barlow", "Source Sans Pro", sans-serif;
     --font-mono: "Share Tech Mono", ui-monospace, Consolas, monospace;
+    --font-code: "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+    --article-width: 728px;
+    --article-text: #dbe4ef;
+    --article-muted: #a5b5c9;
     --glow-cyan: 0 0 10px rgba(0, 229, 255, 0.45), 0 0 26px rgba(0, 229, 255, 0.16);
     --text-glow-cyan: 0 0 12px rgba(0, 229, 255, 0.55);
 }
@@ -1009,3 +1014,291 @@ body.blog-page {
 .blog-view-wrapper .fx-toggle[aria-pressed="false"] { color: #6d7d96; }
 
 :root[data-fx="off"] body:after { display: none; }
+
+/* ==========================================================================
+   Reading typography pass for article pages.
+   Prose sits in a centred 728px column with brighter ink and the 17px/1.6
+   rhythm of the Substack version; code and tables share the same measure.
+   Decorative scanlines and glows are dialled back so they never compete
+   with the text.
+   ========================================================================== */
+
+body.blog-page {
+    font-family: var(--font-body);
+    font-size: 17px;
+    font-weight: 400;
+    line-height: 1.6;
+    letter-spacing: 0;
+    color: var(--article-text);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+}
+
+/* The CRT overlay is atmosphere, not a filter over the words. */
+body.blog-page:after {
+    opacity: 0.16;
+}
+
+body.blog-page .blog-scrollable-content {
+    padding: clamp(16px, 2vw, 28px) clamp(15px, 4vw, 34px) 52px;
+    line-height: 1.6;
+    color: var(--article-text);
+}
+
+/* One centred column, whether the post wraps its body in <article> or not. */
+body.blog-page .blog-scrollable-content > * {
+    width: 100%;
+    max-width: var(--article-width);
+    margin-left: auto;
+    margin-right: auto;
+}
+
+body.blog-page .blog-content {
+    font-size: inherit;
+    line-height: 1.6;
+    letter-spacing: 0.003em;
+    color: var(--article-text);
+    text-wrap: pretty;
+}
+
+body.blog-page .blog-content p,
+body.blog-page .blog-content li {
+    font-size: 1em;
+    line-height: 1.6;
+    color: var(--article-text);
+}
+
+body.blog-page .blog-content p { margin-bottom: 1.1em; }
+body.blog-page .blog-content li { margin-bottom: 0.55em; }
+body.blog-page .blog-content li:last-child { margin-bottom: 0; }
+
+body.blog-page .blog-content ul,
+body.blog-page .blog-content ol {
+    padding-left: 1.35em;
+    margin-bottom: 1.35em;
+}
+
+body.blog-page .blog-content ul { list-style-type: disc; }
+body.blog-page .blog-content ol { list-style-type: decimal; }
+body.blog-page .blog-content li::marker { color: rgba(0, 229, 255, 0.72); }
+
+body.blog-page .blog-content strong {
+    font-weight: 600;
+    color: #f3f8ff;
+}
+
+body.blog-page .blog-content blockquote {
+    margin: 1.6em 0;
+    padding: 0.1em 0 0.1em 1.2em;
+    border-left: 2px solid rgba(0, 229, 255, 0.45);
+    color: #c8d5e5;
+}
+
+/* — headings — */
+body.blog-page .blog-scrollable-content h1 {
+    font-size: 2rem;
+    line-height: 1.125;
+    letter-spacing: 0.005em;
+    padding-bottom: 0.25em;
+    text-shadow: 0 0 20px rgba(0, 229, 255, 0.22);
+}
+
+body.blog-page .blog-scrollable-content h2 {
+    font-size: clamp(1.35rem, 0.6vw + 1.15rem, 1.6rem);
+    line-height: 1.25;
+    letter-spacing: 0.02em;
+    margin-top: 2.4em;
+    margin-bottom: 0.7em;
+}
+
+body.blog-page .blog-scrollable-content h3 {
+    font-size: 1.2rem;
+    line-height: 1.35;
+    font-weight: 600;
+    letter-spacing: 0.01em;
+    color: #8cecff;
+    text-shadow: 0 0 10px rgba(0, 229, 255, 0.24);
+}
+
+body.blog-page .blog-scrollable-content h4 {
+    font-size: 1.05rem;
+    line-height: 1.4;
+}
+
+body.blog-page .post-meta {
+    font-size: 0.76rem;
+    line-height: 1.5;
+    letter-spacing: 0.12em;
+    color: #ff7aac;
+    margin-bottom: 0.2em;
+}
+
+body.blog-page .post-meta::before { color: var(--color-cyan); }
+
+body.blog-page .post-subtitle {
+    margin-top: 8px;
+    margin-bottom: 12px;
+    font-family: var(--font-body);
+    font-size: 18px;
+    line-height: 24px;
+    letter-spacing: 0;
+    color: #aebfd4;
+    text-transform: none;
+}
+
+body.blog-page .blog-scrollable-content > hr {
+    margin-top: 12px;
+    margin-bottom: 16px;
+}
+
+/* — links: real underlines, no dotted border noise — */
+body.blog-page .blog-scrollable-content a {
+    border-bottom: 0;
+    text-decoration: underline;
+    text-decoration-color: rgba(79, 227, 255, 0.45);
+    text-decoration-thickness: 1px;
+    text-underline-offset: 0.22em;
+    transition: color 0.2s ease-in-out, text-decoration-color 0.2s ease-in-out;
+}
+
+body.blog-page .blog-scrollable-content a:hover {
+    color: #9df3ff;
+    border-color: transparent;
+    text-decoration-color: currentColor;
+    text-shadow: 0 0 10px rgba(0, 229, 255, 0.3);
+}
+
+/* — inline code — */
+body.blog-page .blog-content code {
+    font-family: var(--font-code);
+    font-size: 0.86em;
+    font-weight: 400;
+    padding: 0.13em 0.36em;
+    border: 1px solid rgba(0, 229, 255, 0.14);
+    border-radius: 2px;
+    background: rgba(0, 229, 255, 0.065);
+    color: #b7f0ff;
+    overflow-wrap: anywhere;
+}
+
+/* — code blocks — */
+/* Keep code in headings from turning into oversized boxed chips. */
+body.blog-page .blog-content h1 code,
+body.blog-page .blog-content h2 code,
+body.blog-page .blog-content h3 code {
+    font-family: inherit;
+    font-size: 1em;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--color-cyan);
+    overflow-wrap: normal;
+}
+
+body.blog-page .blog-content pre,
+body.blog-page .blog-content pre[class*="language-"] {
+    font-family: var(--font-code);
+    font-size: 0.9em;
+    line-height: 1.62;
+    padding: 1.15em 1.25em;
+    margin-top: 1.4em;
+    margin-bottom: 1.8em;
+    border: 1px solid rgba(0, 229, 255, 0.16) !important;
+    border-radius: 2px !important;
+    background: #0a0f17;
+    box-shadow: inset 0 1px 0 rgba(0, 229, 255, 0.06);
+    tab-size: 4;
+}
+
+body.blog-page .blog-content pre code,
+body.blog-page .blog-content pre[class*="language-"] code {
+    font-family: var(--font-code);
+    font-size: inherit;
+    line-height: inherit;
+    padding: 0;
+    border: 0;
+    background: transparent !important;
+    color: inherit;
+    text-shadow: none;
+    overflow-wrap: normal;
+}
+
+/* — tables — */
+body.blog-page .blog-content .table-scroll {
+    margin-top: 1.5em;
+    margin-bottom: 1.8em;
+    border: 1px solid var(--color-divider);
+    background: rgba(13, 18, 28, 0.72);
+}
+
+body.blog-page .blog-content table {
+    font-size: 0.92em;
+    line-height: 1.55;
+}
+
+body.blog-page .blog-content .table-scroll > table {
+    border: 0;
+}
+
+body.blog-page .blog-content th,
+body.blog-page .blog-content td {
+    padding: 0.7em 0.8em;
+    border-color: #22344a;
+}
+
+body.blog-page .blog-content th {
+    font-size: 0.72em;
+    letter-spacing: 0.1em;
+}
+
+body.blog-page .blog-content td code {
+    font-size: 0.82em;
+}
+
+/* — panels — */
+body.blog-page .blog-content .table-of-contents,
+body.blog-page .blog-content .note-box {
+    padding: 1.15em 1.4em;
+    margin: 2em 0;
+    font-size: 0.95em;
+    line-height: 1.7;
+    border-left: 2px solid rgba(0, 229, 255, 0.55);
+    box-shadow: none;
+}
+
+body.blog-page .blog-content .table-of-contents ul {
+    padding-left: 0;
+    margin-bottom: 0;
+}
+
+body.blog-page .blog-content .table-of-contents li { margin-bottom: 0.35em; }
+
+body.blog-page .blog-content .table-of-contents a {
+    text-decoration: none;
+    border-bottom: 0;
+}
+
+body.blog-page .blog-content .table-of-contents a:hover {
+    text-decoration: underline;
+    text-decoration-color: currentColor;
+    text-underline-offset: 0.2em;
+}
+
+/* — responsive type — */
+@media screen and (max-width: 768px) {
+    body.blog-page { font-size: 17px; }
+    body.blog-page .blog-scrollable-content { padding-bottom: 40px; }
+    body.blog-page .blog-scrollable-content h1 { font-size: 1.85rem; line-height: 1.15; }
+    body.blog-page .post-subtitle { font-size: 17px; line-height: 23px; }
+    body.blog-page .blog-content pre,
+    body.blog-page .blog-content pre[class*="language-"] { font-size: 0.86em; }
+}
+
+@media screen and (max-width: 480px) {
+    body.blog-page { font-size: 16.5px; }
+    body.blog-page .blog-scrollable-content h1 { font-size: 1.7rem; }
+    body.blog-page .post-subtitle { font-size: 16px; line-height: 22px; }
+    body.blog-page .blog-scrollable-content > hr { margin-bottom: 1em; }
+    body.blog-page .blog-content .table-of-contents,
+    body.blog-page .blog-content .note-box { padding: 1em 1.1em; }
+}

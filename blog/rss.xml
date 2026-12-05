@@ -5,7 +5,708 @@
     <link>https://olibartfast.ninja/blog/index.html</link>
     <description>Thoughts and explorations in Computer Vision, Machine Learning, C++, and more.</description>
     <language>en-us</language>
-    <lastBuildDate>Tue, 17 Nov 2026 12:00:00 +0000</lastBuildDate>
+    <lastBuildDate>Sat, 05 Dec 2026 12:00:00 +0000</lastBuildDate>
+    <item>
+      <title>From Triple Loop to Tuned GEMM: The LAFF-On Optimization Ladder</title>
+      <link>https://olibartfast.ninja/blog/laff-on-gemm-optimization-ladder.html</link>
+      <guid isPermaLink="true">https://olibartfast.ninja/blog/laff-on-gemm-optimization-ladder.html</guid>
+      <pubDate>Sat, 05 Dec 2026 12:00:00 +0000</pubDate>
+      <dc:creator>Francesco Oliva</dc:creator>
+      <description>A practical ladder from loop orderings and register blocking to packing and OpenMP, with the measurements and correctness checks that keep a fast GEMM honest.</description>
+      <content:encoded><![CDATA[<p>Matrix-matrix multiplication is the fruit fly of high-performance computing. The operation fits on one line,</p>
+
+                <pre class="code-snippet"><code>C := alpha * A * B + beta * C</code></pre>
+
+                <p>yet a straightforward implementation can run one to two orders of magnitude below the machine's peak. The gap is not caused by arithmetic. It is caused by where the data lives, how often it moves, and whether the floating-point unit ever has to wait for it.</p>
+
+                <p><a href="https://www.cs.utexas.edu/~flame/laff/pfhp/LAFF-On-PfHP.pdf"><em>LAFF-On Programming for High Performance</em></a> by Robert van de Geijn, Margaret Myers, and Devangi Parikh of the UT Austin FLAME group uses that gap as the basis for an entire course. The book takes one kernel from a naive triple loop to a packed, register-blocked, multithreaded implementation and compares every stage against BLIS. The book is free, the programming assignments are public, and the <a href="https://www.edx.org/course/laff-on-programming-for-high-performance">course is also available on edX</a>. The central lesson is unusually durable: performance is a property of the whole loop nest, not of the inner statement.</p>
+
+                <p>This post is a field guide to that progression. It explains what each stage changes, why it helps, and what to measure before believing it. It is not a replacement for the book or the exercises; the exercises are where the understanding happens. It is the checklist I use when reviewing a kernel implementation.</p>
+
+                <div class="note-box">
+                    <h3>The rule that keeps the project honest</h3>
+                    <p>Do not claim a speedup without repeated before-and-after measurements on the same machine, compiler, flags, and thread count. Correctness comes first, then measurement, then optimization. A faster wrong kernel is not an optimization.</p>
+                </div>
+
+                <nav class="table-of-contents" aria-label="Table of contents">
+                    <h3>Table of Contents</h3>
+                    <ul>
+                        <li><a href="https://olibartfast.ninja/blog/laff-on-gemm-optimization-ladder.html#why">1. Why GEMM Is the Example</a></li>
+                        <li><a href="https://olibartfast.ninja/blog/laff-on-gemm-optimization-ladder.html#contract">2. The Contract and the Oracle</a></li>
+                        <li><a href="https://olibartfast.ninja/blog/laff-on-gemm-optimization-ladder.html#measure">3. Measure Before You Optimize</a></li>
+                        <li><a href="https://olibartfast.ninja/blog/laff-on-gemm-optimization-ladder.html#loop-order">4. The Baseline: Loop Order and Layering</a></li>
+                        <li><a href="https://olibartfast.ninja/blog/laff-on-gemm-optimization-ladder.html#micro-kernel">5. Register Blocking and the Micro-Kernel</a></li>
+                        <li><a href="https://olibartfast.ninja/blog/laff-on-gemm-optimization-ladder.html#packing">6. The Five-Loop Nest and Packing</a></li>
+                        <li><a href="https://olibartfast.ninja/blog/laff-on-gemm-optimization-ladder.html#threads">7. Threads Without Races</a></li>
+                        <li><a href="https://olibartfast.ninja/blog/laff-on-gemm-optimization-ladder.html#correctness">8. The Bugs Benchmarks Hide</a></li>
+                        <li><a href="https://olibartfast.ninja/blog/laff-on-gemm-optimization-ladder.html#diagnosis">9. Diagnosis and the Library Question</a></li>
+                        <li><a href="https://olibartfast.ninja/blog/laff-on-gemm-optimization-ladder.html#ladder">10. The Ladder in One Table</a></li>
+                    </ul>
+                </nav>
+
+                <section id="why" class="blog-section">
+                    <h2>1. Why GEMM Is the Example</h2>
+                    <p>For <code>C := alpha*A*B + beta*C</code>, with <code>A</code> being <code>M &times; K</code>, <code>B</code> being <code>K &times; N</code>, and <code>C</code> being <code>M &times; N</code>, the useful work is</p>
+
+                    <pre class="code-snippet"><code>FLOPs = 2 * M * N * K</code></pre>
+
+                    <p>The three matrices contain only <code>M*K + K*N + M*N</code> elements. If each matrix is touched from DRAM once, the arithmetic intensity of a square double-precision GEMM is approximately <code>n/12</code> FLOPs per byte, because</p>
+
+                    <pre class="code-snippet"><code>intensity = 2*n^3 / (3*n^2 * sizeof(double)) = n / 12</code></pre>
+
+                    <p>That figure assumes three matrices of traffic. If the update must also read <code>C</code>, or if a normal store triggers read-for-ownership, the minimum footprint is four <code>n &times; n</code> matrices and the intensity falls to <code>n/16</code>. A 1,000 &times; 1,000 GEMM therefore has an intensity of roughly 83 FLOPs per byte in the three-matrix case, or 63 in the four-matrix case. Whether that is compute-bound or bandwidth-bound depends on the machine. The roofline model gives the upper bound:</p>
+
+                    <pre class="code-snippet"><code>achievable &lt;= min(peak_compute, peak_bandwidth * intensity)</code></pre>
+
+                    <p>This is why GEMM is such a good teaching example. It has enough reuse to approach peak compute on large matrices, but only if the implementation keeps each loaded value in the right level of the memory hierarchy long enough to use it many times. Small matrices, skinny matrices, and large matrices stress different parts of the design. A single benchmark size is never enough.</p>
+
+                    <p>The same reasoning applies far beyond BLAS. Convolutions, stencils, attention, and many graph kernels are variations on the same question: how much arithmetic can be performed per byte moved between registers, cache, and DRAM? GEMM is the clean case where the answer can be calculated, measured, and improved one loop at a time.</p>
+                </section>
+
+                <section id="contract" class="blog-section">
+                    <h2>2. The Contract and the Oracle</h2>
+                    <p>Before writing a fast kernel, write down the exact operation the caller needs. The book uses the BLAS/LAFF column-major convention:</p>
+
+                    <pre class="code-snippet"><code>#define A(i, p) A[(p) * ldA + (i)]
+#define B(p, j) B[(j) * ldB + (p)]
+#define C(i, j) C[(j) * ldC + (i)]</code></pre>
+
+                    <p>The leading dimensions <code>ldA</code>, <code>ldB</code>, and <code>ldC</code> may be larger than the logical dimensions. They are not optional details. A kernel that assumes a tightly packed matrix will be wrong for submatrices, and a kernel that silently reinterprets row-major data as column-major is worse: it produces plausible-looking garbage.</p>
+
+                    <p>If the indexing macros live in a shared header, <code>#undef</code> them after the kernel. Self-referential function-like macros are valid C, but single-letter names leak into unrelated code and make the next debugging session harder.</p>
+
+                    <p>The scalar contract has several edges that are easy to miss:</p>
+
+                    <div class="table-scroll" role="region" aria-label="GEMM edge-case semantics" tabindex="0">
+                        <table class="workflow-table">
+                            <thead>
+                                <tr>
+                                    <th scope="col">Case</th>
+                                    <th scope="col">Required behavior</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <tr>
+                                    <td><code>beta == 0</code></td>
+                                    <td>Do not read <code>C</code>. Initialize the accumulators to zero.</td>
+                                </tr>
+                                <tr>
+                                    <td><code>K == 0</code></td>
+                                    <td>The result is <code>beta * C</code>, even when <code>alpha != 0</code>.</td>
+                                </tr>
+                                <tr>
+                                    <td><code>alpha == 0</code></td>
+                                    <td>The result is <code>beta * C</code>. The product can be skipped.</td>
+                                </tr>
+                                <tr>
+                                    <td><code>beta == 1</code></td>
+                                    <td>Load <code>C</code> directly; do not scale it.</td>
+                                </tr>
+                                <tr>
+                                    <td>Fringe tiles</td>
+                                    <td>Never write past the valid rows or columns of <code>C</code>.</td>
+                                </tr>
+                                <tr>
+                                    <td>Non-tight leading dimensions</td>
+                                    <td>Use the caller's strides, not the logical dimensions.</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+
+                    <p>The reference implementation is the oracle. It does not need to be fast; it needs to be obviously correct and independent of the optimized code. This version follows the contract directly:</p>
+
+                    <pre class="code-snippet"><code>#include &lt;stdint.h&gt;
+
+void gemm_ref(int64_t M, int64_t N, int64_t K,
+              double alpha, const double *A, int64_t ldA,
+              const double *B, int64_t ldB,
+              double beta, double *C, int64_t ldC)
+{
+    for (int64_t j = 0; j &lt; N; ++j) {
+        for (int64_t i = 0; i &lt; M; ++i) {
+            double sum = 0.0;
+            if (alpha != 0.0)
+                for (int64_t p = 0; p &lt; K; ++p)
+                    sum += A(i, p) * B(p, j);
+
+            C(i, j) = alpha * sum
+                    + (beta == 0.0 ? 0.0 : beta * C(i, j));
+        }
+    }
+}</code></pre>
+
+                    <p>The test matrix matters as much as the code. At minimum, exercise sizes <code>0</code>, <code>1</code>, <code>2</code>, <code>3</code>, <code>7</code>, <code>8</code>, <code>9</code>, <code>15</code>, <code>16</code>, <code>17</code>, <code>31</code>, <code>32</code>, <code>33</code>, and a prime size; sizes just below, at, and above <code>MR</code>, <code>NR</code>, <code>MC</code>, <code>NC</code>, and <code>KC</code>; non-tight leading dimensions; <code>alpha</code> and <code>beta</code> in <code>{0, 1, -1, 0.5, 2}</code>; and multiple thread counts.</p>
+
+                    <p>Two different sentinel patterns in <code>C</code> with <code>beta == 0</code> should produce identical results. That is a useful correctness check, but it is not proof that <code>C</code> was never read. Use Valgrind or MemorySanitizer when the distinction matters. Likewise, do not compare FMA-optimized output to a scalar reference with exact equality. Use a tolerance scaled by the problem size.</p>
+
+                    <div class="note-box">
+                        <h3>Row-major callers</h3>
+                        <p>Either compute <code>C^T = alpha*B^T*A^T + beta*C^T</code> with the column-major kernel, swapping the roles of <code>A</code> and <code>B</code> and swapping <code>M</code> and <code>N</code>, or write a dedicated row-major kernel. Pick one convention and keep it. Do not mix indexing macros inside the micro-kernel.</p>
+                    </div>
+                </section>
+
+                <section id="measure" class="blog-section">
+                    <h2>3. Measure Before You Optimize</h2>
+                    <p>The two numbers that anchor every experiment are the machine's measured peak and a tuned library's performance. Report both. A speedup over the naive loop is not meaningful on its own; the naive loop is a correctness oracle, not a competitor.</p>
+
+                    <p>For real floating-point types,</p>
+
+                    <pre class="code-snippet"><code>GFLOPS = 2 * M * N * K / elapsed_seconds / 1e9
+
+peak_GFLOPS = cores * clock_GHz * vector_lanes
+              * fma_units_per_core * 2</code></pre>
+
+                    <p>On an AVX2 core with double precision, there are four lanes per vector and two FMA units per core. Each FMA counts as two FLOPs, so the core can execute 16 FLOPs per cycle. At a 4.3 GHz turbo clock, the single-core ceiling is about 68.8 GFLOPS. That number is a starting point, not a promise: all-core turbo, power limits, AVX frequency licensing, and thermal throttling all change the sustainable value. The book's reference laptop is an Intel Core i7-8850H with AVX2, and the text is refreshingly direct about the fact that its measured performance moves around as the laptop heats up.</p>
+
+                    <p>Benchmark methodology is part of the implementation:</p>
+
+                    <ul>
+                        <li>Warm up, run enough iterations to dominate timer noise, and report the median plus the spread of repeated samples.</li>
+                        <li>Time only the GEMM call. Exclude input generation and validation unless you explicitly report end-to-end time.</li>
+                        <li>Consume the result after the timed region so the compiler cannot delete the computation.</li>
+                        <li>Pin threads and record <code>OMP_NUM_THREADS</code>, <code>OMP_PROC_BIND</code>, and <code>OMP_PLACES</code>.</li>
+                        <li>Record the CPU model, cache sizes, compiler version, optimization flags, ISA flags, governor, and turbo state.</li>
+                        <li>Sweep small cache-resident sizes, medium sizes around the cache boundaries, and large memory-bound sizes. Include rectangular shapes such as <code>1 &times; N</code>, <code>M &times; 1</code>, small <code>K</code>, and large <code>K</code>.</li>
+                        <li>Compare against BLIS, OpenBLAS, MKL, or the vendor BLAS on the same machine, with the same thread count.</li>
+                    </ul>
+
+                    <pre class="code-snippet"><code>lscpu
+
+perf stat -r 5 -e cycles,instructions,cache-references,cache-misses,\
+L1-dcache-load-misses,LLC-load-misses,dTLB-load-misses -- ./bench</code></pre>
+
+                    <p>Event names and permissions vary by CPU and kernel. Check <code>perf list</code> before relying on a counter. More importantly, re-run correctness after every tuning change. Optimization without a regression test is just a sequence of guesses.</p>
+                </section>
+
+                <section id="loop-order" class="blog-section">
+                    <h2>4. The Baseline: Loop Order and Layering</h2>
+                    <p>The first version of GEMM is the three nested loops. There are six ways to order <code>i</code>, <code>j</code>, and <code>p</code>, and they do not perform the same. For column-major storage, the <code>JPI</code> ordering is the usual winner among the naive variants:</p>
+
+                    <pre class="code-snippet"><code>for (int64_t j = 0; j &lt; N; ++j)
+    for (int64_t p = 0; p &lt; K; ++p) {
+        const double b = B(p, j);
+        for (int64_t i = 0; i &lt; M; ++i)
+            C(i, j) += A(i, p) * b;
+    }</code></pre>
+
+                    <p>The inner loop walks down a column of <code>C</code> and a column of <code>A</code>, both with stride one. The value of <code>B</code> is a scalar broadcast. That is the best memory behavior available without blocking: contiguous streams, one scalar, and a column of <code>C</code> that can stay in cache while the <code>p</code> loop advances. The <code>PJI</code> ordering, with <code>p</code> outside <code>j</code>, has the same inner-loop shape and is often a close second.</p>
+
+                    <p>This snippet shows only the product update. Assume <code>C</code> has already been scaled by <code>beta</code>, and <code>alpha</code> is folded into <code>B</code> or applied when the block is finished. The full contract still lives in the reference implementation.</p>
+
+                    <p>The other orderings put non-unit strides in the inner loop. <code>IJP</code> and <code>JIP</code> (inner <code>p</code>) walk down a column of <code>B</code> with stride one, but step across a row of <code>A</code> with stride <code>ldA</code>. <code>IPJ</code> and <code>PIJ</code> (inner <code>j</code>) are worse: they step across rows of both <code>B</code> and <code>C</code> with strides <code>ldB</code> and <code>ldC</code>. On a large matrix, those strides defeat the prefetcher and waste cache lines. The performance difference can be large enough that no compiler flag will recover it.</p>
+
+                    <p>The baseline also decomposes GEMM into smaller BLAS operations. If the <code>j</code> loop is outermost, each column of <code>C</code> is a matrix-vector product plus an axpy. If the <code>p</code> loop is outermost, the operation is a sequence of rank-1 updates, or GERs. These are useful ways to see the structure, and they connect the course to BLAS level 1 and level 2. But they are still not enough. The matrix-vector view re-reads all of <code>A</code> for every column of <code>C</code>; the rank-1 view streams through <code>C</code> once per <code>p</code>. Both leave the arithmetic unit underfed once the matrices no longer fit in cache.</p>
+
+                    <p>The lesson from this stage is not "JPI is the answer." It is that the loop order decides which data is reused and which data is streamed. That decision comes before SIMD, before blocking, and before threads. It is also why the book spends time on all six orderings instead of jumping straight to the micro-kernel.</p>
+                </section>
+
+                <section id="micro-kernel" class="blog-section">
+                    <h2>5. Register Blocking and the Micro-Kernel</h2>
+                    <p>The transition from a naive loop nest to a high-performance GEMM happens at two levels. The first is <strong>register blocking</strong>: keep an <code>MR &times; NR</code> tile of <code>C</code> in vector registers and update it with rank-1 updates over <code>KC</code>. The second is <strong>cache blocking</strong>: partition <code>C</code> into <code>MC &times; NC</code> blocks and the shared dimension into <code>KC</code> panels, sizing the active block of <code>A</code> for private L2, the panel of <code>B</code> for shared L3, and the B micro-panel for L1. The micro-kernel comes first because it sets the shape of everything that feeds it.</p>
+
+                    <p>The micro-kernel computes</p>
+
+                    <pre class="code-snippet"><code>C_micro := C_micro + A_micro * B_micro</code></pre>
+
+                    <p>where <code>A_micro</code> is <code>MR &times; KC</code>, <code>B_micro</code> is <code>KC &times; NR</code>, and <code>C_micro</code> is <code>MR &times; NR</code>. Its register budget is the constraint that shapes everything else. If <code>W</code> is the number of elements in a SIMD vector, <code>N_regs</code> is the number of vector registers, and <code>MR</code> is a multiple of <code>W</code>, then for column-major <code>C</code>:</p>
+
+                    <pre class="code-snippet"><code>C accumulators: (MR / W) * NR
+A vectors:      MR / W
+B broadcasts:   1  (or 2 with software pipelining)</code></pre>
+
+                    <p>Keep the total below the register count with headroom for addresses and temporaries:</p>
+
+                    <pre class="code-snippet"><code>(MR / W) * NR + (MR / W) + 1 &lt;= N_regs - headroom</code></pre>
+
+                    <div class="table-scroll" role="region" aria-label="Starting micro-kernel sizes by ISA" tabindex="0">
+                        <table class="workflow-table">
+                            <thead>
+                                <tr>
+                                    <th scope="col">ISA</th>
+                                    <th scope="col">Type</th>
+                                    <th scope="col">Vector regs</th>
+                                    <th scope="col">Lanes</th>
+                                    <th scope="col">Starting tile</th>
+                                    <th scope="col">C / A / B regs</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <tr>
+                                    <td>AVX2</td>
+                                    <td><code>double</code></td>
+                                    <td>16</td>
+                                    <td>4</td>
+                                    <td><code>8 &times; 6</code></td>
+                                    <td>12 / 2 / 1</td>
+                                </tr>
+                                <tr>
+                                    <td>AVX2</td>
+                                    <td><code>float</code></td>
+                                    <td>16</td>
+                                    <td>8</td>
+                                    <td><code>16 &times; 6</code></td>
+                                    <td>12 / 2 / 1</td>
+                                </tr>
+                                <tr>
+                                    <td>AVX-512</td>
+                                    <td><code>double</code></td>
+                                    <td>32</td>
+                                    <td>8</td>
+                                    <td><code>24 &times; 8</code></td>
+                                    <td>24 / 3 / 1</td>
+                                </tr>
+                                <tr>
+                                    <td>AVX-512</td>
+                                    <td><code>float</code></td>
+                                    <td>32</td>
+                                    <td>16</td>
+                                    <td><code>48 &times; 8</code></td>
+                                    <td>24 / 3 / 1</td>
+                                </tr>
+                                <tr>
+                                    <td>AArch64 NEON</td>
+                                    <td><code>double</code></td>
+                                    <td>32</td>
+                                    <td>2</td>
+                                    <td><code>8 &times; 6</code></td>
+                                    <td>24 / 4 / 1</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+
+                    <p>These are starting points. Compilers reserve registers, calling conventions vary, and some cores have different vector widths or FMA port counts. The book starts with a <code>4 &times; 4</code> kernel because it is easy to understand, then experiments with shapes such as <code>4 &times; 1</code>, <code>8 &times; 6</code>, and <code>12 &times; 4</code>. The shape that wins depends on the cost of loads versus broadcasts and on how many independent accumulator chains the core needs. The book first writes the micro-kernel against strided <code>A</code> and <code>B</code> before it introduces packing; the version below uses the packed <code>At</code> and <code>Bt</code> layout that the next section builds toward, and that section shows how those buffers are laid out. A compact <code>4 &times; 4</code> version looks like this:</p>
+
+                    <pre class="code-snippet"><code>#include &lt;immintrin.h&gt;
+#include &lt;stdint.h&gt;
+
+void micro_4x4(int64_t kc, const double *At, const double *Bt,
+               double *C, int64_t ldC)
+{
+    __m256d c0 = _mm256_loadu_pd(&amp;C[0 * ldC]);
+    __m256d c1 = _mm256_loadu_pd(&amp;C[1 * ldC]);
+    __m256d c2 = _mm256_loadu_pd(&amp;C[2 * ldC]);
+    __m256d c3 = _mm256_loadu_pd(&amp;C[3 * ldC]);
+
+    for (int64_t p = 0; p &lt; kc; ++p) {
+        __m256d a = _mm256_loadu_pd(At + p * 4);
+        __m256d b;
+
+        b = _mm256_broadcast_sd(Bt + p * 4 + 0);
+        c0 = _mm256_fmadd_pd(a, b, c0);
+        b = _mm256_broadcast_sd(Bt + p * 4 + 1);
+        c1 = _mm256_fmadd_pd(a, b, c1);
+        b = _mm256_broadcast_sd(Bt + p * 4 + 2);
+        c2 = _mm256_fmadd_pd(a, b, c2);
+        b = _mm256_broadcast_sd(Bt + p * 4 + 3);
+        c3 = _mm256_fmadd_pd(a, b, c3);
+    }
+
+    _mm256_storeu_pd(&amp;C[0 * ldC], c0);
+    _mm256_storeu_pd(&amp;C[1 * ldC], c1);
+    _mm256_storeu_pd(&amp;C[2 * ldC], c2);
+    _mm256_storeu_pd(&amp;C[3 * ldC], c3);
+}</code></pre>
+
+                    <p>This kernel accumulates into <code>C</code>. The caller must initialize the tile to <code>beta*C</code> before the first <code>KC</code> block, or to zero when <code>beta == 0</code>. Later <code>KC</code> blocks use <code>beta == 1</code> so the scale is applied exactly once.</p>
+
+                    <p>The important invariants are more valuable than the exact variable names:</p>
+
+                    <ul>
+                        <li>Load the <code>C</code> micro-tile once before the <code>p</code> loop and store it once after the <code>p</code> loop. Never reload and rewrite <code>C</code> on every iteration.</li>
+                        <li>Load each <code>A</code> vector once per <code>p</code> and reuse it across all <code>NR</code> columns.</li>
+                        <li>Broadcast each <code>B</code> scalar once per <code>p</code> and reuse it across all <code>MR / W</code> A vectors.</li>
+                        <li>Keep the inner loop free of branches, bounds checks, and function calls.</li>
+                        <li>Keep enough independent accumulators in flight. If FMA latency is <code>L</code> cycles and the core issues <code>T</code> FMAs per cycle, aim for at least <code>L * T</code> independent chains. With 12 accumulators, a 4-cycle latency, and two FMA ports, the <code>8 &times; 6</code> kernel has enough parallelism.</li>
+                    </ul>
+
+                    <p>For the <code>8 &times; 6</code> kernel, the loop body is the same pattern with two A vectors and six broadcasts. Each <code>p</code> loads two vectors from the packed A panel and broadcasts six values from the packed B panel, then issues twelve FMAs. The tile uses 12 accumulators plus two A vectors and one B vector, which fits the 16 AVX2 registers with one spare. The <code>12 &times; 4</code> alternative uses 12 accumulators plus three A vectors and one B vector, filling all 16 vector registers and leaving no headroom for compiler temporaries or spills. That is why the book treats <code>8 &times; 6</code> as the safer first choice even though both shapes appear in its experiments.</p>
+
+                    <p>Two ISA details matter for this budget. AVX-512 can fold a memory broadcast into <code>vfmadd</code> (<code>{1to8}</code> for doubles, <code>{1to16}</code> for floats), freeing the dedicated B register. AArch64 NEON can index a lane of a loaded B vector, so it can reuse one register across several FMAs instead of broadcasting each scalar separately.</p>
+
+                    <p>Compile with optimization and the target ISA enabled, for example <code>-O3 -march=native -mfma -fopenmp</code> with GCC or Clang. Then inspect the generated assembly. Look for <code>vfmadd</code> (x86) or <code>fmla</code> (AArch64), not separate multiply and add instructions. Look for stack loads and stores inside the <code>p</code> loop; they usually mean register spilling or an overly large tile. Re-check after every flag or source change. Do not ship <code>-march=native</code> in a binary that must run on other machines; use runtime dispatch or a conservative baseline plus specialized kernels.</p>
+                </section>
+
+                <section id="packing" class="blog-section">
+                    <h2>6. The Five-Loop Nest and Packing</h2>
+                    <p>Once the micro-kernel is fast on its own, the rest of the problem is feeding it. The BLIS/GotoBLAS structure is a five-loop nest around that kernel:</p>
+
+                    <pre class="code-snippet"><code>for (int64_t jc = 0; jc &lt; N; jc += NC) {
+    const int64_t nc = MIN(NC, N - jc);
+
+    for (int64_t pc = 0; pc &lt; K; pc += KC) {
+        const int64_t kc = MIN(KC, K - pc);
+
+        pack_B(kc, nc, B, ldB, pc, jc, Bt);   /* shared, L3-resident */
+
+        for (int64_t ic = 0; ic &lt; M; ic += MC) {
+            const int64_t mc = MIN(MC, M - ic);
+
+            pack_A(mc, kc, A, ldA, ic, pc, At); /* private, L2-resident */
+
+            for (int64_t jr = 0; jr &lt; nc; jr += NR)
+                for (int64_t ir = 0; ir &lt; mc; ir += MR)
+                    micro_kernel(kc,
+                                 At + ir * kc,
+                                 Bt + jr * kc,
+                                 &amp;C[(jc + jr) * ldC + (ic + ir)],
+                                 ldC);
+        }
+    }
+}</code></pre>
+
+                    <p>Two details are elided. <code>C</code> is scaled by <code>beta</code> (or zeroed without reading it when <code>beta == 0</code>) on the first <code>pc</code> block only; later blocks accumulate with an effective <code>beta</code> of one. Fringe tiles must accumulate into a local <code>MR &times; NR</code> scratch tile and copy only the valid elements back to <code>C</code>. The packed buffers are zero-padded to whole micro-panels, so <code>MC</code> and <code>NC</code> must be rounded up to multiples of <code>MR</code> and <code>NR</code> when those buffers are allocated.</p>
+
+                    <p>The loop order determines how often each packed buffer is rebuilt. <code>Bt</code> is packed once per <code>(jc, pc)</code> and reused for every <code>ic</code> block. <code>At</code> is packed once per <code>(jc, pc, ic)</code> and reused for every <code>jr</code> and <code>ir</code> micro-panel. That amortization is the reason the loops are ordered this way rather than with <code>ic</code> outside <code>pc</code>.</p>
+
+                    <p>Packing copies the active blocks into buffers with the layout the micro-kernel wants. For the no-transpose case, pack A into <code>MR &times; KC</code> micro-panels with columns of <code>MR</code> contiguous elements:</p>
+
+                    <pre class="code-snippet"><code>At[panel * MR * kc + p * MR + i]
+    = A(ic + panel * MR + i, pc + p)</code></pre>
+
+                    <p>and pack B into <code>KC &times; NR</code> micro-panels with rows of <code>NR</code> contiguous elements:</p>
+
+                    <pre class="code-snippet"><code>Bt[panel * kc * NR + p * NR + j]
+    = B(pc + p, jc + panel * NR + j)</code></pre>
+
+                    <p>Why bother? Because the source matrices may have leading dimensions that are much larger than the logical dimensions. The book's <code>ldim</code> experiment makes the point vividly: keeping the leading dimension at the largest problem size erodes performance even after cache blocking. Modern processors prefetch within 4 KB pages, and a large stride means the next column may not be prefetched at all. Packing converts a strided access pattern into a predictable, contiguous stream. It also removes TLB pressure and cache-conflict pathologies caused by awkward leading dimensions.</p>
+
+                    <p>Packing is not free. It costs a copy and extra memory traffic, and for small matrices it can cost more than it saves. Allocate the buffers once, align them to a cache line, and reuse them across calls when the API permits. If <code>alpha</code> is folded into the packed A values, that saves a later pass over <code>C</code>, but it changes the floating-point rounding relative to applying <code>alpha</code> after the product. Document the choice. Zero-pad the fringes so the micro-kernel remains branch-free, and copy only the valid <code>mr_rem &times; nr_rem</code> elements back to <code>C</code>.</p>
+
+                    <div class="table-scroll" role="region" aria-label="GEMM block-size starting points" tabindex="0">
+                        <table class="workflow-table">
+                            <thead>
+                                <tr>
+                                    <th scope="col">Target</th>
+                                    <th scope="col">Micro-tile</th>
+                                    <th scope="col"><code>KC</code></th>
+                                    <th scope="col"><code>MC</code></th>
+                                    <th scope="col"><code>NC</code></th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <tr>
+                                    <td>AVX2 double, 32 KB L1, 256 KB L2, 8 MB L3</td>
+                                    <td><code>8 &times; 6</code></td>
+                                    <td>256</td>
+                                    <td>72&ndash;96</td>
+                                    <td>2016&ndash;3024</td>
+                                </tr>
+                                <tr>
+                                    <td>AVX-512 double, 32 KB L1, 1 MB L2, 32 MB L3</td>
+                                    <td><code>24 &times; 8</code></td>
+                                    <td>128&ndash;256</td>
+                                    <td>192&ndash;384</td>
+                                    <td>8192&ndash;12288</td>
+                                </tr>
+                                <tr>
+                                    <td>AArch64 NEON double, 32 KB L1, 512 KB L2, 4 MB L3</td>
+                                    <td><code>8 &times; 6</code></td>
+                                    <td>256</td>
+                                    <td>96&ndash;176</td>
+                                    <td>1008&ndash;1536</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+
+                    <p>A worked AVX2 example makes the cache budget concrete. With <code>KC=256</code>, the B micro-panel is <code>256 &times; 6 &times; 8 = 12 KB</code>, which fits in a 32 KB L1 with room for A vectors. An A block at <code>MC=96</code> is <code>96 &times; 256 &times; 8 = 192 KB</code>, about 75% of a 256 KB L2. A B panel at <code>NC=2016</code> is <code>256 &times; 2016 &times; 8 = 4.13 MB</code>, about half of an 8 MB L3. These are plausible starting values, not universal constants. The book's reference laptop used <code>MC=72</code> and <code>NC=2016</code> with an <code>8 &times; 6</code> kernel, leaving more L2 headroom.</p>
+
+                    <p>Tune block sizes empirically on the target machine. Make <code>MC</code> a multiple of <code>MR</code> and <code>NC</code> a multiple of <code>NR</code> when possible, but still handle the remainders. Choose <code>KC</code> so the B micro-panel plus the A vectors and C accumulators fit comfortably in L1, typically at most half of L1d. Choose <code>MC</code> so the A block occupies roughly 50&ndash;75% of private L2. Choose <code>NC</code> so the B panel occupies roughly 50&ndash;80% of shared L3. Avoid exact powers of two when they map poorly onto cache sets; a small padding offset can remove conflict misses. On a multi-CCX or multi-socket machine, the shared-L3 assumption may be false, so measure locality and consider per-CCX panels or NUMA-aware allocation.</p>
+                </section>
+
+                <section id="threads" class="blog-section">
+                    <h2>7. Threads Without Races</h2>
+                    <p>The five loops offer several places to add threads. The safe rule is simple: parallelize a loop that partitions <code>C</code> so that threads write disjoint tiles. Do not parallelize the <code>PC</code> reduction over shared <code>C</code> without per-thread accumulation and a final reduction.</p>
+
+                    <div class="table-scroll" role="region" aria-label="GEMM parallelization candidates" tabindex="0">
+                        <table class="workflow-table">
+                            <thead>
+                                <tr>
+                                    <th scope="col">Loop</th>
+                                    <th scope="col">Partitions</th>
+                                    <th scope="col">Verdict</th>
+                                    <th scope="col">Main issue</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <tr>
+                                    <td><code>JC</code> (5)</td>
+                                    <td><code>C</code> column panels</td>
+                                    <td>Limited</td>
+                                    <td><code>N / NC</code> can be too small; packing is duplicated</td>
+                                </tr>
+                                <tr>
+                                    <td><code>PC</code> (4)</td>
+                                    <td><code>K</code> reduction</td>
+                                    <td>Avoid</td>
+                                    <td>All threads update the same <code>C</code>; needs a reduction</td>
+                                </tr>
+                                <tr>
+                                    <td><code>IC</code> (3)</td>
+                                    <td><code>C</code> row blocks</td>
+                                    <td>Strong default</td>
+                                    <td>Private A packing; load balance when <code>M/MC</code> is small</td>
+                                </tr>
+                                <tr>
+                                    <td><code>JR</code> (2)</td>
+                                    <td><code>C</code> column micro-panels</td>
+                                    <td>Good</td>
+                                    <td>Each core loads the same A block into private L2</td>
+                                </tr>
+                                <tr>
+                                    <td><code>IR</code> (1)</td>
+                                    <td>Individual micro-tiles</td>
+                                    <td>No</td>
+                                    <td>Work per task is too small; fork/join dominates</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+
+                    <p>Parallelizing <code>IC</code> gives each thread a private A packing buffer and lets all threads share the packed B panel in L3:</p>
+
+                    <pre class="code-snippet"><code>double *Bt = alloc_aligned((size_t)KC * NC * sizeof(double));
+
+#pragma omp parallel
+{
+    double *At = alloc_aligned((size_t)((MC + MR - 1) / MR) * MR
+                               * KC * sizeof(double));
+
+    for (int64_t jc = 0; jc &lt; N; jc += NC) {
+        for (int64_t pc = 0; pc &lt; K; pc += KC) {
+            #pragma omp single
+            pack_B(...);              /* implicit barrier: Bt is ready */
+
+            #pragma omp for schedule(static)
+            for (int64_t ic = 0; ic &lt; M; ic += MC) {
+                pack_A(... At ...);   /* private buffer */
+                for (int64_t jr = 0; jr &lt; nc; jr += NR)
+                    for (int64_t ir = 0; ir &lt; mc; ir += MR)
+                        micro_kernel(...);
+            }                         /* implicit barrier: all threads done */
+        }
+    }
+
+    free(At);
+}
+
+free(Bt);</code></pre>
+
+                    <p>The barriers are not incidental. <code>single</code> has an implicit barrier at the end, so <code>Bt</code> is fully packed before any thread reads it. The <code>for</code> has an implicit barrier at the end, so no thread starts packing the next <code>Bt</code> while another is still using the current one. Every thread must reach the same worksharing constructs in the same order. Each thread needs its own <code>At</code>. A shared buffer is a race unless every thread's writes and reads are provably disjoint; packing and the micro-kernel touch overlapping panels, so the simple rule is one buffer per thread.</p>
+
+                    <p>At four threads the serial <code>pack_B</code> is cheap. At 16–64+ cores it becomes an Amdahl bottleneck; production libraries parallelize the packing across threads before the barrier.</p>
+
+                    <p>Parallelizing <code>JR</code> is appealing because the granularity is larger. With <code>NC=2016</code> and <code>NR=6</code>, there are 336 tasks before the <code>IR</code> loop, so four threads have plenty of work. The cost is that all cores pull the same A block into their private L2 caches. The book observes that this works well on its four-thread laptop, while the <code>IC</code> version uses the cache hierarchy more efficiently but needs the private A buffer and a balanced distribution of the remaining <code>M/MC</code> blocks. Measure both on the target machine rather than choosing from a rule.</p>
+
+                    <p>The other loops are less attractive for a reason. <code>PC</code> is a reduction: parallelizing it means each thread accumulates a partial <code>C</code>, then the partials are reduced. That can be worthwhile for large <code>K</code> and small <code>M</code> and <code>N</code>, but it is not the default. <code>IR</code> is too fine-grained; the per-task work is a single micro-kernel, and fork/join overhead dominates. <code>JC</code> can work for a small number of threads, but <code>N/NC</code> may be too small for many threads and each thread may need its own B panel and A packing.</p>
+
+                    <p>At the end, pin threads to physical cores. On Linux, start with <code>OMP_PROC_BIND=close</code> and <code>OMP_PLACES=cores</code>; try <code>spread</code> for bandwidth-bound shapes. Check for false sharing between per-thread buffers, and keep C tile ownership disjoint. On NUMA systems, use first-touch initialization or interleave A and B according to the access pattern. Report both GFLOPS per thread and aggregate GFLOPS; good aggregate scaling can hide poor per-thread efficiency. Verify correctness at 1, 2, 4, and all available threads, because a race may not appear at one thread count.</p>
+
+                    <p>The book's own arc is deliberately dramatic: a few GFLOPS from the first naive implementation, performance near the reference BLIS implementation on one core once cache blocking and packing are in place, and roughly two orders of magnitude over the starting point once four threads are in play. Those are results from the authors' laptop, not a promise for every machine. They are evidence that the ladder is real, not evidence that the last rung is universal.</p>
+                </section>
+
+                <section id="correctness" class="blog-section">
+                    <h2>8. The Bugs Benchmarks Hide</h2>
+                    <p>Most GEMM bugs do not appear in the benchmark that produced the speedup. They appear at the edges: a prime dimension, a non-tight leading dimension, <code>K == 0</code>, or a thread count that exposes a race. The benchmark tends to use square matrices that are multiples of <code>MR</code>, <code>NR</code>, and <code>KC</code>, which is exactly where the easy bugs are absent.</p>
+
+                    <p>The correctness oracle should cover the full contract, not just the fast path:</p>
+
+                    <ul>
+                        <li><strong>Scalar edges:</strong> <code>K == 0</code> returns <code>beta*C</code>; <code>beta == 0</code> does not read <code>C</code>; <code>alpha == 0</code> skips the product; <code>alpha</code> and <code>beta</code> are applied exactly once.</li>
+                        <li><strong>Fringes:</strong> every combination of partial <code>mr</code>, <code>nr</code>, and <code>kc</code>; no writes past the valid rows or columns of <code>C</code>.</li>
+                        <li><strong>Leading dimensions:</strong> <code>ldA &gt; M</code>, <code>ldB &gt; K</code>, and <code>ldC &gt; M</code>, including sizes where the stride is much larger than the logical dimension.</li>
+                        <li><strong>Transpose flags:</strong> every combination of no-transpose and transpose; pack the canonical layout rather than feeding a transposed operand to a no-transpose packing routine.</li>
+                        <li><strong>Threads:</strong> 1, 2, 4, and all available threads; repeated randomized runs; ThreadSanitizer on small configurations where it is compatible with the OpenMP runtime.</li>
+                        <li><strong>Numerics:</strong> a tolerance scaled by <code>K</code> and the input magnitudes, not exact equality. A common scale is <code>abs(alpha) * K * max_abs(A) * max_abs(B) + abs(beta) * max_abs(C_original)</code>.</li>
+                    </ul>
+
+                    <p>One subtlety deserves its own line: if <code>beta == 0</code>, initialize <code>C</code> with two different sentinel patterns and confirm the results are identical. That catches a kernel that reads <code>C</code> when it should not. It does not prove the read is absent. Use Valgrind or MemorySanitizer with uninitialized storage when that proof matters.</p>
+
+                    <div class="note-box">
+                        <h3>Tolerance, not equality</h3>
+                        <p>FMA, reassociation, and a different loop order change the rounding. A bitwise comparison against the scalar reference will fail even when the kernel is correct. Compare with a tolerance that scales with <code>K</code> and the magnitudes of the inputs, and document the numerical contract.</p>
+                    </div>
+                </section>
+
+                <section id="diagnosis" class="blog-section">
+                    <h2>9. Diagnosis and the Library Question</h2>
+                    <p>Once the measurements exist, the performance curve usually points to the next experiment. These are the patterns I look for first:</p>
+
+                    <div class="table-scroll" role="region" aria-label="GEMM performance diagnosis" tabindex="0">
+                        <table class="workflow-table">
+                            <thead>
+                                <tr>
+                                    <th scope="col">Symptom</th>
+                                    <th scope="col">Likely cause</th>
+                                    <th scope="col">Next check</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <tr>
+                                    <td>Very low GFLOPS, flat across sizes</td>
+                                    <td>Scalar inner loop, no FMA, no register blocking</td>
+                                    <td>Inspect assembly; confirm optimization and target flags; check the tile shape</td>
+                                </tr>
+                                <tr>
+                                    <td>Good small-size performance, collapse at larger sizes</td>
+                                    <td>Missing packing or cache blocking; TLB and cache misses</td>
+                                    <td>Add <code>MC</code>/<code>NC</code>/<code>KC</code>; check leading dimensions; measure cache and TLB misses</td>
+                                </tr>
+                                <tr>
+                                    <td>Performance sensitive to matrix size</td>
+                                    <td>Block sizes not tuned; L2/L3 conflict misses; C traffic</td>
+                                    <td>Sweep block sizes; pad buffers; check associativity and C read/write traffic</td>
+                                </tr>
+                                <tr>
+                                    <td>Sharp drop at powers of two</td>
+                                    <td>Cache set conflicts or 4K aliasing</td>
+                                    <td>Pad leading dimensions or packing buffers; offset allocations; compare nearby sizes</td>
+                                </tr>
+                                <tr>
+                                    <td>Micro-kernel fast alone, slow in the full GEMM</td>
+                                    <td>Packing overhead, poor amortization, or wrong loop order</td>
+                                    <td>Measure packing cost separately; check <code>M</code>/<code>N</code> block counts; revisit the nest</td>
+                                </tr>
+                                <tr>
+                                    <td>Good single-thread, poor scaling</td>
+                                    <td>Memory bandwidth, shared L3 contention, load imbalance, false sharing, throttling</td>
+                                    <td>Scale threads one at a time; inspect LLC misses and bandwidth; check scheduling and private buffers</td>
+                                </tr>
+                                <tr>
+                                    <td>Wrong results only with threads</td>
+                                    <td>Shared <code>At</code> buffer, missing barrier, or <code>PC</code> race</td>
+                                    <td>Use private A buffers; verify barriers; never parallelize <code>PC</code> without a reduction</td>
+                                </tr>
+                                <tr>
+                                    <td>Crash or illegal write on edge sizes</td>
+                                    <td>Fringe micro-tile writes past <code>C</code></td>
+                                    <td>Zero-pad panels; accumulate into a local tile; copy only valid elements</td>
+                                </tr>
+                                <tr>
+                                    <td>Numerical mismatch versus the reference</td>
+                                    <td>FMA, reassociation, or <code>alpha</code>/<code>beta</code> handling</td>
+                                    <td>Compare with a scaled tolerance; test the scalar edges; try applying alpha after the product</td>
+                                </tr>
+                                <tr>
+                                    <td>No speedup over a tuned library</td>
+                                    <td>The library already uses a better micro-kernel, blocking, or threading</td>
+                                    <td>Clarify whether the goal is education, portability, or a specialized shape; avoid an unfair baseline</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+
+                    <p>That last row is the most important one for a production decision. A tuned BLAS is almost always the right choice for general dense GEMM. BLIS, OpenBLAS, MKL, and vendor libraries have years of tuning across microarchitectures, edge cases, and thread counts behind them. Writing your own is justified when you are learning, when the target platform has no tuned library, when you need a custom element type or a fused epilogue, when the shape is fixed and specialized, or when a library integration constraint makes a call impractical.</p>
+
+                    <p>State the reason before replacing the library. If the reason is performance on a general dense shape, the first experiment is linking the library correctly and measuring it on the target machine, not writing a kernel. If the reason is education, the library is the baseline and the finish line, not the enemy.</p>
+                </section>
+
+                <section id="ladder" class="blog-section">
+                    <h2>10. The Ladder in One Table</h2>
+                    <p>The progression is easier to remember as a ladder. Each rung should be correct and measured before the next one is added. The rungs are conceptual rather than a strict chapter order: the book introduces the register-blocked micro-kernel before the full cache-blocking and packing machinery.</p>
+
+                    <div class="table-scroll" role="region" aria-label="GEMM optimization ladder summary" tabindex="0">
+                        <table class="workflow-table ladder-table">
+                            <thead>
+                                <tr>
+                                    <th scope="col">Stage</th>
+                                    <th scope="col">Change</th>
+                                    <th scope="col">What it buys</th>
+                                    <th scope="col">Evidence to collect</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <tr>
+                                    <td>0</td>
+                                    <td>Contract, scalar reference, benchmark harness</td>
+                                    <td>A trustworthy oracle and a repeatable measurement</td>
+                                    <td>Edge tests, median plus spread, machine and flag log</td>
+                                </tr>
+                                <tr>
+                                    <td>1</td>
+                                    <td>Stride-one loop ordering and layering</td>
+                                    <td>Contiguous streams; fewer wasted cache lines</td>
+                                    <td>GFLOPS by size and ordering; compare with BLAS</td>
+                                </tr>
+                                <tr>
+                                    <td>2</td>
+                                    <td>Register blocking and SIMD micro-kernel</td>
+                                    <td>FMA throughput; C tile stays in registers</td>
+                                    <td>Percentage of measured peak; assembly has FMA and no spills</td>
+                                </tr>
+                                <tr>
+                                    <td>3</td>
+                                    <td>Cache blocking (<code>MC</code>, <code>NC</code>, <code>KC</code>)</td>
+                                    <td>Reuse A and B at the right cache levels</td>
+                                    <td>GFLOPS near L2/L3 boundaries; cache and TLB misses</td>
+                                </tr>
+                                <tr>
+                                    <td>4</td>
+                                    <td>Packing A and B micro-panels</td>
+                                    <td>Stride-one access and predictable prefetching</td>
+                                    <td>Leading-dimension sensitivity; packing cost measured separately</td>
+                                </tr>
+                                <tr>
+                                    <td>5</td>
+                                    <td>Five-loop nest with amortized packing</td>
+                                    <td>Performance that holds as matrices grow</td>
+                                    <td>Flat GFLOPS across size regimes; block-size sweep</td>
+                                </tr>
+                                <tr>
+                                    <td>6</td>
+                                    <td>OpenMP over <code>IC</code> or <code>JR</code></td>
+                                    <td>Disjoint C tiles updated in parallel</td>
+                                    <td>Scaling by thread count; per-thread and aggregate GFLOPS; race tests</td>
+                                </tr>
+                                <tr>
+                                    <td>7</td>
+                                    <td>Alignment, prefetch, huge pages, nontemporal stores, ISA dispatch</td>
+                                    <td>The last few percent, after the structure is sound</td>
+                                    <td>Repeated before/after measurements; no regression in correctness</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+
+                    <div class="note-box">
+                        <h3>Review checklist</h3>
+                        <ul>
+                            <li>The contract and storage order are documented.</li>
+                            <li>The scalar reference and randomized edge tests pass.</li>
+                            <li><code>alpha</code>/<code>beta</code>, <code>K == 0</code>, and <code>beta == 0</code> are handled exactly.</li>
+                            <li>Non-tight leading dimensions and transpose flags are tested.</li>
+                            <li>The micro-kernel fits the register file, emits FMA, and does not spill.</li>
+                            <li>The C micro-tile is loaded once and stored once per <code>KC</code> block.</li>
+                            <li>Packing zero-pads fringes and never writes outside <code>C</code>.</li>
+                            <li>Packing buffers are allocated once, aligned, and private when required.</li>
+                            <li>Block sizes are tuned on the target machine, not copied blindly.</li>
+                            <li>The parallel loop partitions C; shared B panels are synchronized; A buffers are private.</li>
+                            <li>Benchmarks span small, cache-resident, and memory-bound sizes, and multiple thread counts.</li>
+                            <li>The measured peak and library baseline are reported, with no invented speedup.</li>
+                        </ul>
+                    </div>
+
+                    <p>The deeper lesson is not that every engineer should write a GEMM. Most should not; the library is usually better. The lesson is that the questions transfer. What is the contract? Where does each piece of data live? How many times is it loaded? What does the measurement say? Which loop partitions the output so threads do not race? Those questions apply to a convolution, a stencil, an attention kernel, or a custom fused operator just as much as they apply to <code>C := alpha*A*B + beta*C</code>.</p>
+
+                    <p>LAFF-On PfHP works because it refuses to skip rungs. The triple loop is not a strawman to be discarded; it is the oracle. The micro-kernel is not magic; it is a register budget. Packing is not a trick; it is a response to a measurement. That is the habit worth taking away.</p>
+
+                    <div class="note-box further-reading">
+                        <h3>Further reading</h3>
+                        <ul>
+                            <li><strong>LAFF-On Programming for High Performance:</strong> <a href="https://www.cs.utexas.edu/~flame/laff/pfhp/LAFF-On-PfHP.pdf">the free PDF</a> <span>&mdash; the full progression, exercises, and performance plots.</span></li>
+                            <li><strong>Course materials:</strong> <a href="https://github.com/ULAFF/LAFF-On-PfHP">github.com/ULAFF/LAFF-On-PfHP</a> <span>&mdash; assignments, answers, drivers, and Makefiles.</span></li>
+                            <li><strong>edX course:</strong> <a href="https://www.edx.org/course/laff-on-programming-for-high-performance">LAFF-On Programming for High Performance</a> <span>&mdash; the video course that accompanies the book.</span></li>
+                            <li><strong>Companion edX course:</strong> <a href="https://www.edx.org/learn/computer-programming/the-university-of-texas-at-austin-laff-on-programming-for-correctness">LAFF-On Programming for Correctness</a> <span>&mdash; the same group's course on deriving correct algorithms.</span></li>
+                            <li><strong>Course site:</strong> <a href="https://ulaff.net">ulaff.net</a> <span>&mdash; the LAFF-On materials and related courses.</span></li>
+                            <li><strong>BLIS:</strong> <a href="https://github.com/flame/blis">github.com/flame/blis</a> <span>&mdash; the reference implementation used for comparison in the book.</span></li>
+                            <li><strong>Anatomy of High-Performance Matrix Multiplication:</strong> <a href="https://doi.org/10.1145/1356052.1356053">Goto and van de Geijn (2008)</a> <span>&mdash; the paper behind the GotoBLAS/BLIS loop structure.</span></li>
+                            <li><strong>Analytical Modeling Is Enough for High-Performance BLIS:</strong> <a href="https://doi.org/10.1145/2925987">Low et al. (2016)</a> <span>&mdash; derives block sizes from cache models instead of exhaustive tuning.</span></li>
+                        </ul>
+                    </div>
+                </section>]]></content:encoded>
+    </item>
     <item>
       <title>Free Models in OpenCode: Free Does Not Mean Risk-Free</title>
       <link>https://olibartfast.ninja/blog/select-opencode-free-models.html</link>
