@@ -1,0 +1,484 @@
+<!DOCTYPE HTML>
+<html lang="en">
+<head>
+    <title>Git Branch Naming Conventions: feat, fix, chore, refactor, perf, ci &amp; More - Francesco Oliva</title>
+    <meta charset="utf-8"/>
+    <meta name="viewport" content="width=device-width, initial-scale=1"/>
+    <meta name="description" content="A practical taxonomy of Git branch prefixes: feat, fix, refactor, chore, docs, test, perf, build and ci, with Conventional Commits mapping, worked examples, and how prefixes make technical debt visible."/>
+    <link rel="stylesheet" href="../css/main.css"/>
+    <style>
+        .blog-content {
+            font-size: 1.1rem;
+            line-height: 1.6;
+            overflow-wrap: break-word;
+        }
+
+        .table-of-contents,
+        .note-box {
+            padding: 20px;
+            margin: 24px 0;
+        }
+
+        .blog-scrollable-content .table-of-contents h3,
+        .blog-scrollable-content .note-box h3 {
+            margin-top: 0;
+        }
+
+        .blog-scrollable-content .table-of-contents ul {
+            list-style-type: none;
+            padding-left: 0;
+            margin-bottom: 0;
+        }
+
+        .note-box p:last-child {
+            margin-bottom: 0;
+        }
+
+        .table-scroll {
+            overflow-x: auto;
+            margin: 24px 0;
+        }
+
+        .table-scroll:focus-visible {
+            outline: 2px solid var(--color-cyan);
+            outline-offset: 3px;
+        }
+
+        .branch-table {
+            width: 100%;
+            min-width: 680px;
+            border-collapse: collapse;
+            font-size: 1rem;
+        }
+
+        .branch-table th,
+        .branch-table td {
+            padding: 12px;
+            vertical-align: top;
+        }
+
+        .branch-table code {
+            white-space: nowrap;
+        }
+    </style>
+</head>
+<body class="blog-page">
+
+    <div class="blog-view-wrapper">
+
+        <a href="../index.html" class="blog-back-button icon fa-arrow-left" aria-label="Back to home">
+            <span class="label">Back</span>
+        </a>
+
+        <div class="blog-scrollable-content">
+
+            <h1>Git Branch Naming Conventions: feat, fix, chore, refactor, perf, ci &amp; More</h1>
+            <p class="post-meta">A branch prefix is a one-word contract about what a change is for</p>
+            <p class="post-meta">Posted on <time datetime="2026-12-12">December 12, 2026</time></p>
+            <p class="post-meta">Read time: 11 mins | Tags: Git, Workflow, Conventional Commits, Technical Debt, Software Engineering</p>
+            <hr>
+
+            <article class="blog-content">
+                <p>A branch name is read more often than it is written. It appears in the branch picker, the pull-request list, the CI job title, the merge commit, and the release notes. Before anyone opens the diff, the name answers a question that the diff answers only after ten minutes of reading: <strong>what kind of change is this?</strong></p>
+
+                <p>A prefix such as <code>feat/</code> or <code>fix/</code> is the cheapest form of documentation a repository has. It costs a few characters, it is visible everywhere the branch appears, and it gives tooling a string to validate. The taxonomy below is intentionally project-agnostic: it works for application code, libraries, infrastructure, and research repositories, and it is deliberately close enough to Conventional Commits that the same vocabulary carries into commit messages.</p>
+
+                <div class="note-box">
+                    <h3>The short version</h3>
+                    <p>Use <code>&lt;type&gt;/&lt;kebab-case-slug&gt;</code>, one intent per branch, and a type that describes the purpose rather than the size of the diff. Pick a fixed set of types, write it down, and enforce it lightly. The value is not the prefix itself; it is that reviewers, release notes, and future maintainers can tell a feature from a fix without reconstructing the story from the diff.</p>
+                </div>
+
+                <nav class="table-of-contents" aria-label="Table of contents">
+                    <h3>Table of Contents</h3>
+                    <ul>
+                        <li><a href="#why">Why prefixes earn their keep</a></li>
+                        <li><a href="#taxonomy">The taxonomy</a></li>
+                        <li><a href="#clarifications">Three clarifications</a></li>
+                        <li><a href="#perf-refactor-test">perf, refactor, test: the distinction that matters</a></li>
+                        <li><a href="#worked-example">A worked example</a></li>
+                        <li><a href="#conventional-commits">From branch prefix to commit type</a></li>
+                        <li><a href="#naming-rules">Naming rules that survive review</a></li>
+                        <li><a href="#technical-debt">What prefixes reveal about technical debt</a></li>
+                        <li><a href="#enforcement">Enforcing the convention</a></li>
+                        <li><a href="#anti-patterns">Anti-patterns</a></li>
+                        <li><a href="#quick-reference">Quick reference</a></li>
+                        <li><a href="#one-rule">The one rule that matters most</a></li>
+                    </ul>
+                </nav>
+
+                <section id="why" class="blog-section">
+                    <h2>Why prefixes earn their keep</h2>
+
+                    <p>Without a convention, branch names collapse into one of two styles: ticket identifiers (<code>PROJ-481</code>) or optimistic summaries (<code>updates</code>, <code>fixes</code>, <code>new-stuff</code>). Both are unreadable without context. A ticket number says nothing to someone outside the tracker, and a vague summary says nothing to anyone.</p>
+
+                    <p>A typed prefix fixes the first level of sorting. It tells a reviewer whether to expect a behaviour change, a risk-reduction change, or a measurement change before they read a single line. It also lets automation make useful decisions: run the benchmark suite for <code>perf/</code>, demand a linked issue for <code>fix/</code>, regenerate docs for <code>docs/</code>, or skip deployment for <code>ci/</code>.</p>
+
+                    <p>None of this requires a heavy process. A prefix is metadata attached to the branch by the person who already knows the answer. The rest of the repository benefits for free.</p>
+                </section>
+
+                <section id="taxonomy" class="blog-section">
+                    <h2>The taxonomy</h2>
+
+                    <p>These prefixes work across application, library, infrastructure, and research repositories. The examples are intentionally concrete: a good convention is easier to adopt when the examples look like the work you actually do.</p>
+
+                    <div class="table-scroll" role="region" aria-label="Git branch prefix taxonomy" tabindex="0">
+                        <table class="branch-table">
+                            <thead>
+                                <tr>
+                                    <th>Prefix</th>
+                                    <th>When to use it</th>
+                                    <th>Example</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <tr>
+                                    <td><code>feat/</code></td>
+                                    <td>New functionality, a new capability, or a new public interface.</td>
+                                    <td><code>feat/search-filters</code></td>
+                                </tr>
+                                <tr>
+                                    <td><code>fix/</code></td>
+                                    <td>Correction of a bug or a wrong result.</td>
+                                    <td><code>fix/memory-leak</code></td>
+                                </tr>
+                                <tr>
+                                    <td><code>refactor/</code></td>
+                                    <td>Restructuring code without changing its behaviour.</td>
+                                    <td><code>refactor/http-client</code></td>
+                                </tr>
+                                <tr>
+                                    <td><code>chore/</code></td>
+                                    <td>Technical housekeeping and ancillary work that is neither a feature nor a bug fix.</td>
+                                    <td><code>chore/update-linter-config</code></td>
+                                </tr>
+                                <tr>
+                                    <td><code>docs/</code></td>
+                                    <td>Documentation only: guides, README, comments that are documentation, diagrams.</td>
+                                    <td><code>docs/add-api-tutorial</code></td>
+                                </tr>
+                                <tr>
+                                    <td><code>test/</code></td>
+                                    <td>Adding or changing tests, correctness checks, or benchmark coverage.</td>
+                                    <td><code>test/add-integration-tests</code></td>
+                                </tr>
+                                <tr>
+                                    <td><code>perf/</code></td>
+                                    <td>Improving performance without changing the intended result.</td>
+                                    <td><code>perf/optimize-query-path</code></td>
+                                </tr>
+                                <tr>
+                                    <td><code>build/</code></td>
+                                    <td>Build system, packaging, and compilation dependencies.</td>
+                                    <td><code>build/update-cmake</code></td>
+                                </tr>
+                                <tr>
+                                    <td><code>ci/</code></td>
+                                    <td>Continuous integration and delivery pipelines.</td>
+                                    <td><code>ci/add-integration-runner</code></td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+
+                    <p>The set mirrors the types in <a href="https://www.conventionalcommits.org/en/v1.0.0/">Conventional Commits</a>, with two deliberate omissions: <code>style/</code> and <code>revert/</code>. Formatting-only work can live under <code>chore/</code>. Reverts need a little more thought: a revert is a correction, so <code>fix/</code> is often the honest type, but a dedicated <code>revert/</code> prefix prevents changelog tooling from re-announcing the removed capability as a new feature. Either choice is defensible; what matters is not listing a removed feature under “New Features”.</p>
+
+                    <p>If your team already uses <code>style/</code> or <code>revert/</code>, keeping them is cheaper than arguing about a nine-versus-eleven taxonomy.</p>
+                </section>
+
+                <section id="clarifications" class="blog-section">
+                    <h2>Three clarifications</h2>
+
+                    <h3>1. <code>chore/</code> does not mean “no code changes”</h3>
+                    <p>Chore work can absolutely touch source files. Developer-tool dependency bumps, generated-code updates, tool configuration, and small maintenance fixes all modify code, but none of them introduces a capability or corrects a bug. The distinction is purpose, not file type. A branch that changes fifty lines of a linter configuration is still <code>chore/</code> if the point is keeping the project healthy.</p>
+
+                    <h3>2. <code>refactor/</code> is not always debt repayment</h3>
+                    <p>Refactoring can be preventive. Extracting a backend interface before it needs three implementations is an architectural improvement, not a debt payment. Conversely, paying down debt might require a feature change, a test change, or a dependency upgrade. Technical debt is a property of the system over time; <code>refactor/</code> is only a label for one kind of change. Treating the two as synonyms makes the labels less useful and the debt conversation less honest.</p>
+
+                    <h3>3. <code>feature/</code> and <code>feat/</code> are both valid</h3>
+                    <p><code>feature/</code> is the Gitflow-era spelling; <code>feat/</code> is the form used by Conventional Commits and most current tooling. Either works. What does not work is mixing them in the same repository, because then the branch list has two spellings for one concept and every script needs both cases. Pick one, document it, and apply it everywhere.</p>
+                </section>
+
+                <section id="perf-refactor-test" class="blog-section">
+                    <h2>perf, refactor, test: the distinction that matters</h2>
+
+                    <p>In performance work, three branches can touch exactly the same files and still mean completely different things. The prefix is what keeps them separable in review and in history.</p>
+
+                    <div class="table-scroll" role="region" aria-label="Comparison of performance engineering branch types" tabindex="0">
+                        <table class="branch-table">
+                            <thead>
+                                <tr>
+                                    <th>Prefix</th>
+                                    <th>What must be true</th>
+                                    <th>Evidence to attach</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <tr>
+                                    <td><code>perf/</code></td>
+                                    <td>The same result, produced with fewer resources or lower latency.</td>
+                                    <td>Before/after measurements on named hardware and software versions, plus the command that produced them.</td>
+                                </tr>
+                                <tr>
+                                    <td><code>refactor/</code></td>
+                                    <td>The same observable behaviour, with a different internal structure.</td>
+                                    <td>Tests green before and after; no performance claim is required, and none should be implied.</td>
+                                </tr>
+                                <tr>
+                                    <td><code>test/</code></td>
+                                    <td>No production behaviour change; new coverage or a new measurement capability.</td>
+                                    <td>What is now covered or measured, how to run it, and why it would have caught a regression.</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+
+                    <p>The useful rule: <strong>the branch that changes the code is <code>perf/</code>; the branch that adds the measurement is <code>test/</code></strong>. If a pull request both adds a benchmark and optimizes the code path it measures, it has two intents and should be two branches. Splitting them also means the optimization can be reviewed against a benchmark that already exists on the target branch, rather than against a benchmark introduced by the same diff.</p>
+
+                    <p>A <code>perf/</code> branch without numbers is just a refactor with a hopeful name. That is not pedantry. Performance is hardware-, driver-, and workload-dependent, and a plausible-looking change can easily make one shape faster and another slower. The measurement is what turns the label into a claim a reviewer can check.</p>
+                </section>
+
+                <section id="worked-example" class="blog-section">
+                    <h2>A worked example</h2>
+
+                    <p>Suppose you are adding search to an application and expect the query path to become a bottleneck. A clean sequence of branches might look like this:</p>
+
+                    <pre class="code-snippet"><code>feat/search-endpoint
+test/add-search-correctness-tests
+perf/optimize-search-query-path
+refactor/separate-search-backend
+docs/document-search-ranking
+chore/refresh-dev-tooling</code></pre>
+
+                    <p><code>feat/search-endpoint</code> ships with its unit and contract tests; the later <code>test/</code> branch adds the broader ranking reference suite that the optimization will be judged against.</p>
+
+                    <p>Each branch answers one question:</p>
+
+                    <ul>
+                        <li><code>feat/</code> — can the application search at all? This adds the endpoint and its contract.</li>
+                        <li><code>test/</code> — do the results match the expected ranking? This adds reference checks before anyone optimizes the path.</li>
+                        <li><code>perf/</code> — can the same query return faster? This changes the query plan or index and brings before/after numbers.</li>
+                        <li><code>refactor/</code> — can the search backend be replaced without duplicating logic? This changes structure, not results.</li>
+                        <li><code>docs/</code> — can someone else reproduce the ranking setup? This adds the guide.</li>
+                        <li><code>chore/</code> — are the development tools current? This is maintenance, even though it modifies configuration and possibly code.</li>
+                    </ul>
+
+                    <p>The order is a dependency order, not a hierarchy. The correctness tests come before the optimization because otherwise the optimizer has no safety net. The refactor comes after the optimization because it is easier to restructure working code than to optimize a structure that is still moving. None of this requires a long-lived integration branch; each branch is small enough to review on its own.</p>
+                </section>
+
+                <section id="conventional-commits" class="blog-section">
+                    <h2>From branch prefix to commit type</h2>
+
+                    <p>The branch prefix and the commit type should tell the same story. If the branch is <code>perf/optimize-search-query-path</code>, the commit should not be <code>feat: change the search query path</code>. A reviewer who sees the mismatch has to decide which one is lying.</p>
+
+                    <div class="table-scroll" role="region" aria-label="Branch prefix to Conventional Commits mapping" tabindex="0">
+                        <table class="branch-table">
+                            <thead>
+                                <tr>
+                                    <th>Branch</th>
+                                    <th>Commit type</th>
+                                    <th>Example subject</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <tr>
+                                    <td><code>feat/</code></td>
+                                    <td><code>feat</code></td>
+                                    <td><code>feat(search): add filter API</code></td>
+                                </tr>
+                                <tr>
+                                    <td><code>fix/</code></td>
+                                    <td><code>fix</code></td>
+                                    <td><code>fix(upload): release file handles on early exit</code></td>
+                                </tr>
+                                <tr>
+                                    <td><code>perf/</code></td>
+                                    <td><code>perf</code></td>
+                                    <td><code>perf(query): add a composite index for the search path</code></td>
+                                </tr>
+                                <tr>
+                                    <td><code>refactor/</code></td>
+                                    <td><code>refactor</code></td>
+                                    <td><code>refactor(search): isolate backend selection</code></td>
+                                </tr>
+                                <tr>
+                                    <td><code>test/</code></td>
+                                    <td><code>test</code></td>
+                                    <td><code>test(search): compare against a reference implementation</code></td>
+                                </tr>
+                                <tr>
+                                    <td><code>docs/</code></td>
+                                    <td><code>docs</code></td>
+                                    <td><code>docs(api): document the pagination workflow</code></td>
+                                </tr>
+                                <tr>
+                                    <td><code>chore/</code></td>
+                                    <td><code>chore</code></td>
+                                    <td><code>chore(repo): refresh tool versions</code></td>
+                                </tr>
+                                <tr>
+                                    <td><code>build/</code></td>
+                                    <td><code>build</code></td>
+                                    <td><code>build(cmake): enable sanitizer flags</code></td>
+                                </tr>
+                                <tr>
+                                    <td><code>ci/</code></td>
+                                    <td><code>ci</code></td>
+                                    <td><code>ci(github): add a Postgres service container</code></td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+
+                    <p>One overlap is worth settling early: dependency updates. Conventional Commits places external dependencies under <code>build</code>, while many bots open <code>chore(deps)</code> pull requests. Either can work, but the boundary should be explicit. I use <code>build/</code> for compiled dependencies and build configuration, and <code>chore/</code> for developer tooling that is not part of the build. The point is not which convention is theoretically purer; it is that the same change should not drift between the two labels from one week to the next.</p>
+
+                    <div class="note-box">
+                        <h3>Squash merges change where the convention lives</h3>
+                        <p>If the host squashes a pull request, the branch name disappears from the main history and the pull-request title becomes the commit subject. In that case, validate the PR title with the Conventional Commits pattern, not just the branch name. Otherwise the convention is enforced everywhere except the one place it ends up.</p>
+                    </div>
+                </section>
+
+                <section id="naming-rules" class="blog-section">
+                    <h2>Naming rules that survive review</h2>
+
+                    <p>The type is only half the name. The slug should be readable without the ticket, stable across a rebase, and short enough to fit in a list.</p>
+
+                    <ul>
+                        <li><strong>Use <code>&lt;type&gt;/&lt;slug&gt;</code>.</strong> Exactly one slash, lowercase ASCII for the slug, words separated by hyphens: <code>fix/memory-leak</code>, not <code>Fix/Memory_Leak</code>.</li>
+                        <li><strong>Describe the change, not the process.</strong> <code>perf/optimize-query-path</code> survives review; <code>perf/francesco-working-copy</code> does not.</li>
+                        <li><strong>Keep it to three to six words.</strong> The branch list is a scannable index, not a design document.</li>
+                        <li><strong>Add the issue key consistently.</strong> If the tracker requires one, choose a position and keep it. Tracker keys may be uppercase while the slug stays lowercase: <code>fix/PROJ-481-memory-leak</code>. Do not mix <code>fix/PROJ-481-...</code> and <code>fix/memory-leak-PROJ-481</code> in the same repository.</li>
+                        <li><strong>One intent per branch.</strong> If the name needs “and”, the branch needs splitting. This is also the cheapest way to keep pull requests reviewable.</li>
+                        <li><strong>Do not encode state.</strong> <code>wip/</code>, <code>ready/</code> and <code>final/</code> describe a moment, not a change. Draft pull requests and labels already carry that information, and they update themselves.</li>
+                        <li><strong>Delete after merge.</strong> A short-lived branch is a unit of review. A long-lived one is an integration problem with a name.</li>
+                    </ul>
+
+                    <p>Renaming is cheap before review and expensive after it. Before the pull request is open, <code>git branch -m &lt;new-name&gt;</code> is enough. After it is pushed, use the hosting provider's rename function so the pull request follows the branch; deleting and re-pushing creates a new branch and confuses everyone who had the old one checked out.</p>
+                </section>
+
+                <section id="technical-debt" class="blog-section">
+                    <h2>What prefixes reveal about technical debt</h2>
+
+                    <p>Once branches are typed, the history becomes queryable. You can ask what fraction of merged work was <code>feat/</code> versus <code>fix/</code>, <code>refactor/</code>, <code>test/</code> and <code>perf/</code>. That ratio is not a score, but it is a useful conversation starter. A quarter with no <code>refactor/</code> or <code>test/</code> branches is a quarter where structure and coverage were financed by features. A quarter dominated by <code>fix/</code> branches around the same module is a signal that the module is fragile, not that the team is careless.</p>
+
+                    <p>The signal works because the labels separate work that normally hides inside other work. Dependency upgrades, CI repairs, benchmark coverage, and internal refactors are easy to bury in a feature branch; once they have their own prefix, they appear in the release notes and can be planned for. That visibility is the actual debt-management benefit. The prefix does not pay the debt; it makes the payment legible.</p>
+
+                    <p>Two cautions. First, <code>refactor/</code> is not a synonym for debt repayment, and a preventive architectural improvement is not debt. Second, do not turn the ratio into an individual metric. A one-line <code>fix/</code> can matter more than a forty-file <code>refactor/</code>, and a release-heavy quarter legitimately shifts the mix. Use the distribution to ask better questions about a codebase, not to rank people.</p>
+
+                    <p>The most interesting diagnostic is repetition. If <code>perf/</code> branches keep revisiting the same hotspot without a structural change, the bottleneck may be architectural rather than local. If <code>fix/</code> branches keep landing in the same file, the tests are probably measuring too little. If <code>build/</code> branches keep repairing the same toolchain, the problem is the toolchain, not the branch names.</p>
+                </section>
+
+                <section id="enforcement" class="blog-section">
+                    <h2>Enforcing the convention</h2>
+
+                    <p>A convention that lives only in a wiki decays. A small check in CI keeps it honest without turning branch naming into a gatekeeping ritual. The pattern below permits lowercase kebab-case slugs under the nine prefixes, allows an optional uppercase tracker key, and exempts integration branches and bot namespaces:</p>
+
+                    <pre class="code-snippet"><code>br="${GITHUB_HEAD_REF:-${GITHUB_REF_NAME:-$(git rev-parse --abbrev-ref HEAD)}}"
+
+# Skip tag pushes; local runs default to branch.
+[ "${GITHUB_REF_TYPE:-branch}" = "branch" ] || exit 0
+
+case "$br" in
+    main|master|develop|release/*|hotfix/*|dependabot/*|renovate/*) exit 0 ;;
+esac
+
+if ! printf '%s\n' "$br" | grep -Eq \
+    '^(feat|fix|perf|refactor|test|docs|chore|build|ci)/([A-Z][A-Z0-9]*-[0-9]+-)?[a-z0-9]+(-[a-z0-9]+)*$'; then
+    echo "Branch '$br' must match &lt;type&gt;/&lt;kebab-case-slug&gt;."
+    echo "Valid types: feat fix perf refactor test docs chore build ci"
+    echo "Example: fix/memory-leak or fix/PROJ-481-memory-leak"
+    exit 1
+fi</code></pre>
+
+                    <p>Run it on <code>pull_request</code> events, where the source branch is available as <code>GITHUB_HEAD_REF</code>. On branch pushes that variable is empty, and a detached-HEAD checkout makes <code>git rev-parse --abbrev-ref HEAD</code> return the literal <code>HEAD</code>; the <code>GITHUB_REF_NAME</code> fallback covers both cases, while the <code>GITHUB_REF_TYPE</code> guard skips tag pushes.</p>
+
+                    <p>The <code>release/*</code> and <code>hotfix/*</code> exemptions belong to Gitflow, and <code>dependabot/*</code> and <code>renovate/*</code> cover bots that create their own namespaces. If you work trunk-based, exempt only the integration branch. The same idea applies in other CI systems: read the source branch from the environment, check the pattern, fail the job.</p>
+
+                    <p>For squashed merges, add a second check on the pull-request title against the Conventional Commits pattern, for example <code>^(feat|fix|perf|refactor|test|docs|chore|build|ci)(\([^)]+\))?!?: .+</code>. The negated class matters: a greedy <code>\(.+\)</code> would let a malformed title such as <code>feat(api) broke something (oops): summary</code> pass by matching from the first parenthesis to the last. Two checks, both cheap, cover both places the convention can be lost.</p>
+
+                    <p>Keep the failure message instructive. A check that says “invalid branch name” teaches nothing; one that prints the expected pattern and an example gets the branch fixed on the first try.</p>
+                </section>
+
+                <section id="anti-patterns" class="blog-section">
+                    <h2>Anti-patterns</h2>
+
+                    <div class="table-scroll" role="region" aria-label="Branch naming anti-patterns" tabindex="0">
+                        <table class="branch-table">
+                            <thead>
+                                <tr>
+                                    <th>Pattern</th>
+                                    <th>Why it fails</th>
+                                    <th>Better</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <tr>
+                                    <td><code>updates</code>, <code>misc</code>, <code>fixes</code></td>
+                                    <td>No type and no subject; the name is a shrug.</td>
+                                    <td><code>fix/stream-event-leak</code></td>
+                                </tr>
+                                <tr>
+                                    <td><code>feat/fix-memory-leak</code></td>
+                                    <td>Two intents in one name, which usually means two intents in one diff.</td>
+                                    <td><code>fix/memory-leak</code></td>
+                                </tr>
+                                <tr>
+                                    <td><code>refactor/change-cache-behaviour</code></td>
+                                    <td>Behaviour changes are not refactors, even when the diff looks structural.</td>
+                                    <td><code>feat/cache-eviction-policy</code> or <code>fix/cache-invalidation</code></td>
+                                </tr>
+                                <tr>
+                                    <td><code>perf/speed-up-query</code></td>
+                                    <td>No target, no measurement, and no way to tell whether it worked.</td>
+                                    <td><code>perf/search-query-latency</code> with before/after numbers</td>
+                                </tr>
+                                <tr>
+                                    <td><code>feat/everything</code></td>
+                                    <td>A long-lived branch that integrates unrelated work and reviews poorly.</td>
+                                    <td>One branch per reviewable intent</td>
+                                </tr>
+                                <tr>
+                                    <td><code>docs/</code> for a behaviour change</td>
+                                    <td>The documentation is accurate, but the diff also ships a feature; the prefix hides it.</td>
+                                    <td>Split the docs from the feature, or label the branch <code>feat/</code></td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </section>
+
+                <section id="quick-reference" class="blog-section">
+                    <h2>Quick reference</h2>
+
+                    <p>When you are unsure, ask what the change is <em>for</em>:</p>
+
+                    <ul>
+                        <li>New capability? <code>feat/</code></li>
+                        <li>Wrong result or crash? <code>fix/</code></li>
+                        <li>Same result, faster? <code>perf/</code> — with evidence.</li>
+                        <li>Same behaviour, different structure? <code>refactor/</code></li>
+                        <li>Tests or benchmark coverage? <code>test/</code></li>
+                        <li>Documentation only? <code>docs/</code></li>
+                        <li>Build system or compiled dependencies? <code>build/</code></li>
+                        <li>Pipeline configuration? <code>ci/</code></li>
+                        <li>Everything else that keeps the project healthy? <code>chore/</code></li>
+                    </ul>
+
+                    <p>Then write the name as <code>&lt;type&gt;/&lt;subject&gt;</code>, keep the subject lowercase and hyphenated, and stop at one intent. The convention is small enough to remember and specific enough to automate.</p>
+
+                    <div class="note-box" id="one-rule">
+                        <h3>The one rule that matters most</h3>
+                        <p>The prefix is a claim about intent, and the review is where the claim is checked. A <code>refactor/</code> that changes behaviour, a <code>perf/</code> without measurements, or a <code>fix/</code> that adds a feature is not a naming problem; it is a misleading pull request. Fix the branch or fix the label, but do not let the two disagree.</p>
+                    </div>
+                </section>
+
+                <p>Branch naming is a low-cost convention with a surprisingly long reach: it shapes the review queue, the merge history, the release notes, and the way maintenance work is planned. It will not rescue a project on its own. It will, however, make the project’s intentions visible — and especially in a performance-sensitive codebase, where a change can be a feature, a fix, a measurement, or an optimization, that visibility is most of the battle.</p>
+            </article>
+
+        </div>
+
+    </div>
+
+    <script type="module" src="../js/main.js"></script>
+
+</body>
+</html>
