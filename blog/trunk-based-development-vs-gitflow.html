@@ -1,0 +1,686 @@
+<!DOCTYPE HTML>
+<html lang="en">
+<head>
+    <title>Trunk-Based Development vs Gitflow: One Trunk, Small Batches, and the Cost of Long-Lived Branches - Francesco Oliva</title>
+    <meta charset="utf-8"/>
+    <meta name="viewport" content="width=device-width, initial-scale=1"/>
+    <meta name="description" content="A practical guide to trunk-based development — the three ways into trunk, feature flags, branch by abstraction, release-from-trunk vs branch-for-release, and a balanced comparison with Gitflow."/>
+    <link rel="stylesheet" href="../css/main.css"/>
+    <style>
+        .blog-content {
+            font-size: 1.1rem;
+            line-height: 1.6;
+            overflow-wrap: break-word;
+        }
+
+        .table-of-contents,
+        .note-box,
+        .warning-box {
+            padding: 20px;
+            margin: 24px 0;
+        }
+
+        .blog-scrollable-content .table-of-contents h3,
+        .blog-scrollable-content .note-box h3,
+        .blog-scrollable-content .warning-box h3 {
+            margin-top: 0;
+        }
+
+        .blog-scrollable-content .table-of-contents ul {
+            list-style-type: none;
+            padding-left: 0;
+            margin-bottom: 0;
+        }
+
+        .note-box p:last-child,
+        .warning-box p:last-child {
+            margin-bottom: 0;
+        }
+
+        /* main.css recolours note/tips headings but not .warning-box. */
+        .blog-scrollable-content .warning-box {
+            background: rgba(13, 18, 28, 0.72);
+            border: 1px solid var(--color-divider);
+            border-left: 3px solid #ff2e88;
+            border-radius: 0;
+            box-shadow: -1px 0 14px rgba(255, 46, 136, 0.22);
+            color: #c4cfe0;
+        }
+
+        .blog-scrollable-content .warning-box h3 {
+            color: var(--color-cyan);
+            text-shadow: var(--text-glow-cyan);
+        }
+
+        .table-scroll {
+            overflow-x: auto;
+            margin: 24px 0;
+        }
+
+        .table-scroll:focus-visible {
+            outline: 2px solid var(--color-cyan);
+            outline-offset: 3px;
+        }
+
+        .branch-table {
+            width: 100%;
+            min-width: 680px;
+            border-collapse: collapse;
+            font-size: 1rem;
+        }
+
+        .branch-table th,
+        .branch-table td {
+            padding: 12px;
+            vertical-align: top;
+        }
+
+        .branch-table code {
+            white-space: nowrap;
+        }
+
+        .branch-diagram {
+            background: #0a0e16;
+            border: 1px solid rgba(0, 229, 255, 0.28);
+            box-shadow: inset 0 0 22px rgba(0, 229, 255, 0.07);
+            padding: 18px;
+            margin: 24px 0;
+            overflow-x: auto;
+            font-family: var(--font-mono);
+            font-size: 0.9rem;
+            line-height: 1.5;
+            color: #d7e6f5;
+            white-space: pre;
+        }
+    </style>
+</head>
+<body class="blog-page">
+
+    <div class="blog-view-wrapper">
+
+        <a href="../index.html" class="blog-back-button icon fa-arrow-left" aria-label="Back to home">
+            <span class="label">Back</span>
+        </a>
+
+        <div class="blog-scrollable-content">
+
+            <h1>Trunk-Based Development vs Gitflow: One Trunk, Small Batches, and the Cost of Long-Lived Branches</h1>
+            <p class="post-meta">Keep one integration branch green, integrate small changes daily, and release from a tag</p>
+            <p class="post-meta">Posted on <time datetime="2026-12-24">December 24, 2026</time></p>
+            <p class="post-meta">Read time: 24 mins | Tags: Git, Trunk-Based Development, Gitflow, CI/CD, Workflow, Release Engineering</p>
+            <hr>
+
+            <article class="blog-content">
+                <p>The <a href="manual-gitflow-release-process.html">previous post</a> walked through cutting a Gitflow release with plain Git: branch <code>release/1.1.0</code> off <code>develop</code>, bump the version, stabilise, merge into <code>main</code>, tag, merge back into <code>develop</code>, delete. Gitflow works by giving every stage of work its own branch — integration on <code>develop</code>, stabilisation on <code>release/*</code>, production history on <code>main</code>.</p>
+
+                <p>Trunk-based development (TBD) takes almost the opposite bet. There is one shared branch of record, everyone integrates into it at least daily, and unfinished work is kept out of releases with <strong>feature flags</strong> and <strong>branch by abstraction</strong> rather than with long-lived branches. Releases come from a tag on trunk, or from a short-lived release branch created just in time.</p>
+
+                <p>Both models can ship production software. They differ in <em>when</em> you pay for integration, how much release machinery you maintain, and what kind of software you are building. This post explains how trunk-based development works in practice, then compares it honestly with Gitflow — including the cases where Gitflow is still the better fit.</p>
+
+                <div class="note-box">
+                    <h3>The short version</h3>
+                    <p>Trunk-based development is not “everyone pushes broken code to <code>main</code>”. It is a discipline: one trunk that stays releasable, small changes integrated at least once a day, a fast green build, automated tests, and unfinished work hidden behind flags or abstractions. Short-lived branches are allowed for review and CI, but their whole purpose is to disappear quickly. Gitflow optimises for parallel long-lived streams and versioned release trains; trunk-based development optimises for flow and low integration risk.</p>
+                </div>
+
+                <nav class="table-of-contents" aria-label="Table of contents">
+                    <h3>Table of Contents</h3>
+                    <ul>
+                        <li><a href="#what">1. What trunk-based development actually means</a></li>
+                        <li><a href="#styles">2. Three ways into the trunk</a></li>
+                        <li><a href="#practices">3. The practices that make trunk safe</a></li>
+                        <li><a href="#releases">4. How releases work</a></li>
+                        <li><a href="#example">5. A worked example</a></li>
+                        <li><a href="#comparison">6. Trunk-based development vs Gitflow</a></li>
+                        <li><a href="#gitflow-wins">7. Where Gitflow still wins</a></li>
+                        <li><a href="#pitfalls">8. Common pitfalls and fixes</a></li>
+                        <li><a href="#migration">9. Migrating from Gitflow without a big bang</a></li>
+                        <li><a href="#choosing">10. Choosing in one minute</a></li>
+                        <li><a href="#quick-reference">11. Quick reference</a></li>
+                    </ul>
+                </nav>
+
+                <section id="what" class="blog-section">
+                    <h2>1. What trunk-based development actually means</h2>
+
+                    <p>The <a href="https://trunkbaseddevelopment.com/">Trunk Based Development</a> site gives the compact definition: developers collaborate on code in a single branch called <em>trunk</em> — <code>main</code> in modern Git — and resist pressure to create other long-lived development branches by using documented techniques instead. Atlassian’s <a href="https://www.atlassian.com/it/continuous-delivery/continuous-integration/trunk-based-development">guide to trunk-based development</a> puts the emphasis on small, frequent merges into the main branch, with the main branch assumed to be stable and ready to deploy at any time.</p>
+
+                    <p>Several consequences follow from that single-branch rule:</p>
+
+                    <ul>
+                        <li><strong>Trunk is the integration branch.</strong> There is no second permanent branch such as <code>develop</code>. If two changes need to work together, they integrate on trunk, where everyone can see them.</li>
+                        <li><strong>Integration happens at least daily.</strong> The original continuous-integration requirement is that every team member commits to trunk at least once every 24 hours. Many teams do it several times a day. A branch that lives for a week is not trunk-based development with a different name; it is a long-lived feature branch.</li>
+                        <li><strong>Trunk is releasable on demand.</strong> Any commit on trunk has passed the build and tests. If the business asks to ship what exists today, the answer is a tag and a deploy, not “give us a week to stabilise”.</li>
+                        <li><strong>Branches have a narrow job.</strong> Short-lived branches may exist for code review and CI verification, and release branches may exist briefly for versioned products. Neither becomes an integration stream parallel to trunk.</li>
+                    </ul>
+
+                    <p>The word “trunk” is historical — the main stem of a tree — and the branch may be called <code>main</code>, <code>master</code>, or anything else. What matters is that it is the single branch of record for the team. In a monorepo, one trunk can serve many teams and services at once; Google is the usual large-scale example, with a single monorepo trunk used by tens of thousands of developers and release branches cut as snapshots with cherry-picked fixes.</p>
+
+                    <p>The motivation is distance. A long-lived branch creates distance between a developer’s work and everyone else’s: the longer the branch lives, the more the codebase moves underneath it, the harder the eventual merge becomes, and the later incompatible assumptions or duplicated work are discovered. Gitflow accepts that distance deliberately, because it buys a stabilisation branch and a clean separation between “next release” and “next cycle”. Trunk-based development treats that distance as the main risk to eliminate.</p>
+                </section>
+
+                <section id="styles" class="blog-section">
+                    <h2>2. Three ways into the trunk</h2>
+
+                    <p>Trunk-based development is not one workflow. Teams using it all share the single trunk, but they differ in how a change travels from a developer’s workstation into it. The <a href="https://trunkbaseddevelopment.com/styles/">Styles and Trade-offs</a> chapter describes three routes:</p>
+
+                    <div class="table-scroll" role="region" aria-label="Three styles of trunk-based development" tabindex="0">
+                        <table class="branch-table">
+                            <thead>
+                                <tr>
+                                    <th>Style</th>
+                                    <th>How a change reaches trunk</th>
+                                    <th>Rough fit</th>
+                                    <th>Main trade-off</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <tr>
+                                    <td><strong>Committing straight to trunk</strong></td>
+                                    <td>Developer runs the full build and tests locally, then pushes directly to trunk. CI verifies trunk after landing; a broken commit is reverted or fixed immediately.</td>
+                                    <td>Very small or very disciplined teams with fast builds. The TBD site cites the historical 1–100 active committer range for direct commits.</td>
+                                    <td>Shortest possible latency and no review branch overhead. Depends entirely on pre-push discipline, a fast build, and a reliable revert or trunk-lock mechanism.</td>
+                                </tr>
+                                <tr>
+                                    <td><strong>Short-lived feature branches</strong></td>
+                                    <td>Branch from trunk, keep the branch alive for at most a couple of days, run CI and review, merge back into trunk, delete the branch. This is the normal pull-request workflow on GitHub, GitLab, and Bitbucket.</td>
+                                    <td>Most teams above a handful of developers. The TBD site notes a crossover around 15 people for classic PR review, lower when several coding agents multiply the commit rate.</td>
+                                    <td>Gives you review and protected trunk automation. Becomes long-lived feature branching the moment reviews stall or one branch carries an entire multi-week story.</td>
+                                </tr>
+                                <tr>
+                                    <td><strong>Patch review systems</strong></td>
+                                    <td>Pending changes are held outside the branch history in a review system — Gerrit, Phabricator, or Google’s Mondrian historically — and land on trunk through an automated build and approval gate, often serialised by a commit queue.</td>
+                                    <td>Large monorepos with hundreds or thousands of concurrent committers, where direct pushes would race constantly.</td>
+                                    <td>Scales to Google-sized repositories and gives strong pre-landing verification. Requires heavier tooling and a review process that can keep up with the queue.</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+
+                    <p>If you use pull requests on a hosting platform, you are probably in the second style — and that is a perfectly good way to do trunk-based development, provided the branches stay genuinely short. The <a href="https://trunkbaseddevelopment.com/short-lived-feature-branches/">short-lived feature branch rules</a> are strict for a reason:</p>
+
+                    <ul>
+                        <li><strong>Life is measured in a couple of days, not a sprint.</strong> Time spent waiting for review counts toward the branch’s age. If review routinely takes three days, the branch is already a long-lived branch in everything but name.</li>
+                        <li><strong>One developer, pair, or developer-plus-agents per branch.</strong> A review branch is not a shared integration branch for a sub-team. Two developers’ work integrating on a branch is just a small <code>develop</code> branch.</li>
+                        <li><strong>Merge direction is one-way.</strong> Merging or rebasing trunk into your short-lived branch to stay current is fine. Merging your partially finished branch into trunk, another developer’s branch, or a release branch is not.</li>
+                        <li><strong>Delete it on merge.</strong> The branch exists to get a change reviewed and verified; its commits live on in trunk, and the PR history keeps the review discussion.</li>
+                    </ul>
+
+                    <p>That is also why GitHub Flow is only <em>close</em> to trunk-based development. A short-lived pull request with review is the same shape, but the point where a release is performed differs: GitHub Flow traditionally releases from the branch before merging it, whereas trunk-based development releases from a tag on trunk or from a release branch cut from trunk. A pull request left waiting for days is a long-lived feature branch regardless of which diagram you draw.</p>
+
+                    <div class="note-box">
+                        <h3>What about coding agents?</h3>
+                        <p>The TBD site’s 2026 updates treat coding agents as more concurrent writers, not as a new branching model. Agents naturally work in small, rapid increments, and each agent session in its own Git worktree is effectively another short-lived feature branch. The same rules apply: keep each change small, integrate it promptly, delete abandoned worktrees, and serialise landings with a merge queue when pushes race. What changes is the bottleneck — generating branches becomes cheap, so review capacity and test quality become the limiting factors. Strong automated checks and fast, AI-assisted review are what keep trunk healthy when the commit rate rises.</p>
+                    </div>
+                </section>
+
+                <section id="practices" class="blog-section">
+                    <h2>3. The practices that make trunk safe</h2>
+
+                    <p>“Everyone commits to main” is a description of the topology, not a plan for keeping it working. Without the practices below, trunk-based development degrades into a shared branch that is permanently broken and a team that stops trusting green builds. These practices are what make small batches safe:</p>
+
+                    <h3>Small batches</h3>
+
+                    <p>Atlassian’s guide recommends small changes — a couple of commits, a few lines of code — because they reduce cognitive overhead and make review conversations concrete. Small batches are also what makes the whole model affordable: a small diff is quick to review, quick to revert, and unlikely to collide with work that landed while you were busy. Merge work at least once a day; multiple times a day is better. The commit is not a ceremony for the end of a feature; it is the normal unit of integration.</p>
+
+                    <h3>Never break the build, and keep builds fast</h3>
+
+                    <p>The core promise of trunk-based development is that <code>main</code> is green. Developers run the build — compile, unit tests, a meaningful set of integration tests — locally before pushing, and CI verifies trunk after every commit and short-lived branches before merge. CI is a safety net, not a remote compiler. If a bad commit lands, revert it immediately or fix it right away; do not leave trunk red while everybody queues up behind it.</p>
+
+                    <p>Speed is part of the discipline. If your build takes five minutes and your team commits every ten seconds, CI falls behind and commits race each other; if the build takes ten seconds and commits arrive every five minutes, the model works comfortably. In practice that means caching dependencies, tiering tests so fast unit tests run first, selecting tests impacted by a change, stubbing third-party services, and running longer end-to-end suites later in the pipeline. Larger teams add a merge queue (speculative merges against the latest trunk) or lock the trunk when it goes red.</p>
+
+                    <h3>Automated tests are the real safety net</h3>
+
+                    <p>Trunk-based development moves the stabilisation phase from a release branch into the development loop. The only thing that can replace a QA pass on a stabilisation branch is an automated suite that catches regressions on every commit: plenty of fast unit and component tests, integration and contract tests around boundaries, a smaller set of end-to-end tests, plus coverage and static analysis where they add signal. Atlassian lists comprehensive automated testing as a prerequisite for the practice, and it is the first thing to invest in before migrating.</p>
+
+                    <h3>Feature flags: deploy dark, release later</h3>
+
+                    <p>If a feature will take two weeks, trunk-based development does not keep it on a two-week branch. It lands the work in small pieces behind a <strong>feature flag</strong> — a runtime switch whose default is off in production. The code is deployed with every normal release while the behaviour stays dormant, and the flag is flipped when the feature is ready for users, optionally by cohort or percentage. This separates <em>deploy</em> from <em>release</em>: trunk can contain unfinished, compiled, tested code paths that nobody can reach yet, and a release can still happen on schedule.</p>
+
+                    <p>Flags are not free. Both states need to be tested, flag combinations can multiply test cases, and flags left around forever become <em>flag debt</em> — dead branches, confusing behaviour, and an archaeology project for the next developer. Treat each flag as a small piece of inventory: give it an owner, a purpose, and an intended removal date, and delete the old path once the rollout is complete. Keep long-lived operational flags (kill switches, entitlement gates) separate from temporary release flags.</p>
+
+                    <h3>Branch by abstraction: long changes without long branches</h3>
+
+                    <p>Some changes are genuinely larger than a flag can hide — replacing an ORM, swapping a storage engine, migrating an API across dozens of call sites. <a href="https://trunkbaseddevelopment.com/branch-by-abstraction/">Branch by Abstraction</a> is the set-piece technique for landing those changes on trunk without freezing everyone else:</p>
+
+                    <ol>
+                        <li>Introduce an abstraction around the code that will be replaced, and move callers onto it in small, green commits.</li>
+                        <li>Add the new implementation behind the abstraction, initially switched off, still integrating daily.</li>
+                        <li>Flip the switch for the team, then for users, when the new path is proven.</li>
+                        <li>Remove the old implementation and, if it no longer earns its keep, the abstraction.</li>
+                    </ol>
+
+                    <p>Every step is independently releasable, the migration can be paused and resumed without reopening a stale branch, and abandoning the project means deleting the new implementation rather than throwing away a month-old branch. It is not a universal answer — supporting old public APIs for customers who choose when to upgrade is a job for release branches — but for internal refactors it is usually the difference between a multi-day branch and a sequence of small trunk commits.</p>
+
+                    <h3>Continuous code review</h3>
+
+                    <p>Review in trunk-based development is part of integration, not a gate at the end of a release. With small pull requests, reviewers can see the whole change in one sitting; pair programming and mobbing count as review in some teams; automated checks should clear style, formatting, and tests before a human spends attention on design. What matters is latency: a PR that waits two days for a first look has already outlived the short-lived-branch budget. Set expectations for review turnaround, keep the review queue small, and prefer splitting a change over letting it grow while it waits.</p>
+
+                    <h3>Branch hygiene and no code freezes</h3>
+
+                    <p>Delete branches after merge. Atlassian recommends keeping the number of active branches small — three or fewer in the application repository — because stale branches clutter tooling and hide what is actually in flight. Keep the naming convention for short-lived branches (the <a href="git-branch-naming-conventions.html">branch naming post</a> applies directly), and remember that if you squash-merge, the pull-request title becomes the permanent commit subject, so validate it. Finally, avoid code freezes: they are a symptom of a release process that cannot tolerate change, and trunk-based development’s whole point is that releases do not require stopping development.</p>
+
+                    <div class="warning-box">
+                        <h3>Trunk-based development amplifies what your tests already are</h3>
+                        <p>If your test suite is slow, flaky, or thin, moving to trunk-based development will make the pain visible faster, not remove it. A green trunk is a claim backed by automation and discipline. Fix the build and test foundation first; a branching model cannot compensate for a pipeline nobody trusts.</p>
+                    </div>
+                </section>
+
+                <section id="releases" class="blog-section">
+                    <h2>4. How releases work</h2>
+
+                    <p>Trunk-based development does not prescribe a single release process. There are two common patterns, chosen mainly by release cadence and by whether the product supports multiple versions in production.</p>
+
+                    <h3>Release from trunk</h3>
+
+                    <p>High-throughput teams, especially continuously delivered services, release directly from trunk. Every commit that lands is a release candidate; a release is a tag (or a recorded commit SHA) and a deployment pipeline. There is no release branch and no stabilisation phase. If production breaks, the fix is developed on trunk with a test and rolled forward in a new release. Rollback is still possible — revert the offending commit, or redeploy the previous artefact — but the default recovery strategy is <em>fix forward</em>.</p>
+
+                    <p>This works because unfinished work is behind flags, the test suite gives fast confidence, and deployment is routine rather than an event. Version numbers for such services are often derived from the commit, build number, or date rather than a manually bumped SemVer field; SemVer still makes sense for libraries and products with an explicit compatibility contract.</p>
+
+                    <h3>Branch for release, just in time</h3>
+
+                    <p>Teams releasing monthly, quarterly, or shipping versioned software may still need a release branch. In trunk-based development that branch is created <strong>just in time</strong>, a few days before the release, and it is a snapshot rather than a development line. Atlassian describes release branches in TBD as short-lived, cut from trunk, and deleted after release; the TBD site’s <a href="https://trunkbaseddevelopment.com/branch-for-release/">Branch for release</a> chapter lays out the rules:</p>
+
+                    <ul>
+                        <li><strong>Cut late.</strong> Developers keep committing to trunk at full speed right up to the release; the release branch is not a place where the team freezes.</li>
+                        <li><strong>Cut from the right commit, not necessarily HEAD.</strong> If trunk contains work that should not ship yet, branch from an earlier known-good commit or tag. Branches can be created retroactively in Git, so nothing is lost.</li>
+                        <li><strong>No continued feature development.</strong> The branch is a stable snapshot for building, signing, and releasing. Stabilisation commits are limited to release mechanics and cherry-picked fixes.</li>
+                        <li><strong>Fixes flow one way: trunk → release branch.</strong> Reproduce the bug on trunk, fix it there with a test, let CI verify trunk, then cherry-pick the fix onto the release branch and let CI verify that branch too. Use <code>git cherry-pick -x</code> so the backport records the original commit.</li>
+                        <li><strong>Never merge the release branch back into trunk.</strong> Trunk already contains the fixes. Merging the snapshot back would drag old state over newer work and create conflicts for no benefit.</li>
+                        <li><strong>Tag, then delete after support ends.</strong> Create the annotated release tag from the released commit before deleting the branch; keep the branch only while that release line still receives patch releases.</li>
+                    </ul>
+
+                    <p>The one-way cherry-pick rule is the TBD counterpart to Gitflow’s “merge the release branch back into <code>develop</code>” rule. Both exist to stop backports from being lost. Gitflow puts the fix on the release branch and merges it back; TBD puts the fix on trunk and cherry-picks it down. Fixing a bug only on an old release branch, planning to cherry-pick it to trunk “later”, is the failure mode TBD is designed to prevent — a tired night-time fix that never gets back to trunk becomes a regression in the next release. If a bug genuinely cannot be reproduced on trunk, fix it on the release branch and backport carefully, accepting the risk.</p>
+
+                    <div class="branch-diagram">main       ──●──●──●──●──●──●──●──●──●──●──●──▶   commits stream in daily
+                \                 \
+release/1.4      ●──●──● (v1.4.0)  \             cut just in time, cherry-picks only
+                                   \
+release/1.5                         ●──●──● (v1.5.0)
+
+cherry-pick:  fix on trunk ──▶ release/1.4    (never the other way round; no merge back)</div>
+
+                    <h3>Concurrent work and patch releases</h3>
+
+                    <p>Because trunk never stops, the next release can keep moving while <code>release/1.4</code> is being stabilised. If a fix is needed for a version already in production, it follows the same path: land on trunk, verify, cherry-pick to each affected release branch, verify there, tag a patch release. This is why the TBD site recommends keeping release branches disposable and short-lived: they exist to serve an active release line, then disappear, while the tags remain as the permanent history. A high-cadence product may keep no release branch at all; a lower-cadence one may keep exactly one, cut late and deleted after the next release is live.</p>
+
+                    <p>Automate the bookkeeping around this. Derive the version from the tag, build release artefacts in CI from the tagged commit, generate the changelog and release notes from pull-request titles and labels, and delete release branches once they are no longer supported. In Gitflow the version bump and changelog live on the release branch and must be merged into both <code>main</code> and <code>develop</code>; in TBD there is no back-merge step to forget.</p>
+                </section>
+
+                <section id="example" class="blog-section">
+                    <h2>5. A worked example</h2>
+
+                    <p>Suppose you are adding search filters to an application. The filters touch the API, the query layer, and the UI, so the work will take several days — but no branch lives longer than a day or two. Trunk is <code>main</code>, protected by required CI checks and at least one review.</p>
+
+                    <h3>Start each day from trunk</h3>
+
+                    <pre class="code-snippet"><code>git switch main
+git pull --ff-only origin main
+git switch -c feat/search-filters</code></pre>
+
+                    <p>If the PR sits in review while trunk moves, bring trunk into the branch — never the reverse for unfinished work:</p>
+
+                    <pre class="code-snippet"><code>git fetch origin
+git rebase origin/main          # or: git merge origin/main
+git push --force-with-lease     # only after rebasing a pushed branch</code></pre>
+
+                    <h3>Ship the feature in small, releasable slices</h3>
+
+                    <p>Instead of one branch carrying all three layers until the UI is finished, merge small PRs into trunk behind a flag that defaults to off:</p>
+
+                    <ul>
+                        <li><code>feat/search-filter-config</code> — add the flag and configuration plumbing. Merged and deployed dark.</li>
+                        <li><code>feat/search-filter-query</code> — add the query builder behind the flag, with unit and contract tests. Merged and deployed dark.</li>
+                        <li><code>feat/search-filter-ui</code> — add the UI controls behind the flag, with component tests. Merged and deployed dark.</li>
+                        <li><code>feat/search-filter-rollout</code> — enable the flag for internal users, then a percentage of traffic. Each step is independently revertable.</li>
+                    </ul>
+
+                    <p>Every PR is small, reviewed quickly, verified by CI, and leaves <code>main</code> releasable. The feature branch is deleted on merge; the flag holds the unfinished story together instead of a shared branch holding it hostage. If the project is cancelled, the flag stays off and the dead code is removed when convenient.</p>
+
+                    <h3>Release from trunk</h3>
+
+                    <pre class="code-snippet"><code>git switch main
+git pull --ff-only origin main
+git tag -a v1.4.0 -m "Release 1.4.0"
+git push origin v1.4.0</code></pre>
+
+                    <p>CI builds and publishes the artefacts from the tagged commit. No release branch was required — the flag was flipped when the feature was ready, and the release is just a deployment of a verified trunk commit.</p>
+
+                    <h3>Patch a versioned release when a release branch is needed</h3>
+
+                    <p>Assume a customer on <code>v1.4.0</code> reports a crash on an empty config. Fix it on trunk first, then backport to the release line that needs it:</p>
+
+                    <pre class="code-snippet"><code># 1. Fix on trunk (normal short-lived branch + PR), with a regression test.
+#    Once merged and green, note the fix commit SHA on trunk
+#    (for a squashed PR, that is the squash commit).
+
+# 2. Backport onto the release line.
+git switch -c release/1.4 v1.4.0
+git push -u origin release/1.4
+
+git cherry-pick -x &lt;fix-sha&gt;
+git push origin release/1.4
+
+git tag -a v1.4.1 -m "Release 1.4.1"
+git push origin v1.4.1</code></pre>
+
+                    <p>CI runs against <code>release/1.4</code> as well as trunk. If the branch has done its job and <code>v1.4</code> is no longer supported, delete <code>release/1.4</code> after tagging; the tag keeps the release history intact. Do not merge <code>release/1.4</code> into <code>main</code>.</p>
+                </section>
+
+                <section id="comparison" class="blog-section">
+                    <h2>6. Trunk-based development vs Gitflow</h2>
+
+                    <p>Gitflow, covered in the <a href="manual-gitflow-release-process.html">previous post</a>, has two permanent branches — <code>main</code> for release history and <code>develop</code> for integration — plus three temporary branch types: <code>feature/*</code> off <code>develop</code>, <code>release/*</code> off <code>develop</code> that merges into both <code>main</code> and <code>develop</code>, and <code>hotfix/*</code> off <code>main</code> that also merges into both <code>main</code> and <code>develop</code>. Every commit on <code>main</code> is tagged as a release.</p>
+
+                    <p>Here is how the two models line up on the dimensions that matter day to day:</p>
+
+                    <div class="table-scroll" role="region" aria-label="Comparison of trunk-based development and Gitflow" tabindex="0">
+                        <table class="branch-table">
+                            <thead>
+                                <tr>
+                                    <th>Dimension</th>
+                                    <th>Trunk-based development</th>
+                                    <th>Gitflow</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <tr>
+                                    <td><strong>Long-lived branches</strong></td>
+                                    <td>One: trunk (<code>main</code>). Release branches, if any, are short-lived snapshots.</td>
+                                    <td>Two: <code>main</code> and <code>develop</code>, plus temporary feature, release, and hotfix branches.</td>
+                                </tr>
+                                <tr>
+                                    <td><strong>Integration point</strong></td>
+                                    <td>Into trunk at least daily, often several times a day.</td>
+                                    <td>Feature branches into <code>develop</code> when finished; <code>main</code> only receives release and hotfix merges.</td>
+                                </tr>
+                                <tr>
+                                    <td><strong>Branch lifetime</strong></td>
+                                    <td>Short-lived review branches: hours to at most a couple of days.</td>
+                                    <td>Feature branches can live for a sprint or longer; release branches for weeks; hotfix branches for hours or days.</td>
+                                </tr>
+                                <tr>
+                                    <td><strong>Merge topology</strong></td>
+                                    <td>Mostly linear or squash-merged commits on trunk; one-way cherry-picks to release branches.</td>
+                                    <td>Multiple merges with <code>--no-ff</code>, including back-merges from release and hotfix branches into <code>develop</code>.</td>
+                                </tr>
+                                <tr>
+                                    <td><strong>Release mechanism</strong></td>
+                                    <td>Tag on trunk (release from trunk), or a just-in-time release branch cut from a chosen trunk commit.</td>
+                                    <td>Release branch cut from <code>develop</code>, stabilised, merged into <code>main</code> and <code>develop</code>, tagged, deleted.</td>
+                                </tr>
+                                <tr>
+                                    <td><strong>Hotfix path</strong></td>
+                                    <td>Fix on trunk first, then cherry-pick to the affected release branch; or fix forward on trunk.</td>
+                                    <td><code>hotfix/*</code> branch from <code>main</code>, merged into <code>main</code> and <code>develop</code> (or the open release branch).</td>
+                                </tr>
+                                <tr>
+                                    <td><strong>Isolating unfinished work</strong></td>
+                                    <td>Feature flags, branch by abstraction, and small dark commits on trunk.</td>
+                                    <td>Keep work on a feature branch off <code>develop</code> until complete; keep it out of the release branch.</td>
+                                </tr>
+                                <tr>
+                                    <td><strong>Release readiness</strong></td>
+                                    <td>Trunk is releasable on demand by design; tests and flags enforce it.</td>
+                                    <td><code>main</code> is production-ready; <code>develop</code> may be mid-flight; the release branch provides a stabilisation window.</td>
+                                </tr>
+                                <tr>
+                                    <td><strong>Automation dependency</strong></td>
+                                    <td>High: fast builds, strong automated tests, reliable deploy, and flag hygiene are non-negotiable.</td>
+                                    <td>Still needs automated tests, but the release branch can absorb some manual QA and stabilisation before <code>main</code>.</td>
+                                </tr>
+                                <tr>
+                                    <td><strong>Multiple supported versions</strong></td>
+                                    <td>Possible with release branches and one-way cherry-picks, but more manual as the number of versions grows.</td>
+                                    <td>Natural fit: <code>main</code> is the production line, hotfixes branch from it, and old release lines can be maintained explicitly.</td>
+                                </tr>
+                                <tr>
+                                    <td><strong>Code review</strong></td>
+                                    <td>Continuous and small: short PRs, pairing, automated checks, sometimes AI-assisted or post-commit review at scale.</td>
+                                    <td>Review typically happens when features merge into <code>develop</code> and during release stabilisation; batches can be larger.</td>
+                                </tr>
+                                <tr>
+                                    <td><strong>Typical failure mode</strong></td>
+                                    <td>Long-lived branches wearing a disguise, a chronically red trunk, slow or flaky CI, and flag debt.</td>
+                                    <td>Merge conflicts, forgotten back-merges, stale branches, long release trains, and integration surprises late in the cycle.</td>
+                                </tr>
+                                <tr>
+                                    <td><strong>Best cadence fit</strong></td>
+                                    <td>Continuous delivery, daily or weekly releases, SaaS and mobile backends, and monorepos.</td>
+                                    <td>Scheduled versioned releases, on-premise or desktop software, libraries and SDKs, firmware, and formal release trains.</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+
+                    <h3>Same job, two workflows</h3>
+
+                    <p>Translated into day-to-day operations, the differences look like this:</p>
+
+                    <div class="table-scroll" role="region" aria-label="Gitflow tasks mapped to trunk-based equivalents" tabindex="0">
+                        <table class="branch-table">
+                            <thead>
+                                <tr>
+                                    <th>Task</th>
+                                    <th>Gitflow</th>
+                                    <th>Trunk-based development</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <tr>
+                                    <td>Start a feature</td>
+                                    <td><code>feature/x</code> from <code>develop</code>, merged back to <code>develop</code> when done.</td>
+                                    <td>Short-lived <code>feat/x</code> from <code>main</code>, merged and deleted within a couple of days; large features are split behind flags or an abstraction.</td>
+                                </tr>
+                                <tr>
+                                    <td>Integrate work</td>
+                                    <td>Merge feature into <code>develop</code>; <code>develop</code> accumulates the next release.</td>
+                                    <td>Merge each small change into <code>main</code>; trunk is always the release candidate.</td>
+                                </tr>
+                                <tr>
+                                    <td>Cut a release</td>
+                                    <td><code>release/X.Y.Z</code> from <code>develop</code>; bump version, stabilise, merge to <code>main</code> and <code>develop</code>, tag.</td>
+                                    <td>Tag a trunk commit, or cut a just-in-time release branch from a chosen commit; no merge back to trunk.</td>
+                                </tr>
+                                <tr>
+                                    <td>Ship a hotfix</td>
+                                    <td><code>hotfix/X.Y.Z</code> from <code>main</code>; merge to <code>main</code> and <code>develop</code>, tag.</td>
+                                    <td>Fix on trunk with a test, then cherry-pick to the affected release branch (or fix forward on trunk for continuous deployment), tag.</td>
+                                </tr>
+                                <tr>
+                                    <td>Keep unfinished work out of the release</td>
+                                    <td>Do not merge the feature branch into <code>develop</code> before the cut, or exclude it from the release branch.</td>
+                                    <td>Ship it behind a flag that is off in production, or cut the release branch from an earlier commit without it.</td>
+                                </tr>
+                                <tr>
+                                    <td>Version bump and changelog</td>
+                                    <td>Commit on the release branch; merged into <code>main</code> and back into <code>develop</code>.</td>
+                                    <td>Derived from the tag or automated on trunk; release notes generated from PR titles and labels.</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+
+                    <p>The deepest difference is not the number of branches; it is the direction of the backport. In Gitflow a stabilisation fix is born on the release branch and must be merged back down into <code>develop</code>. In trunk-based development a fix is born on trunk and cherry-picked into the release branch. Both rules are about preventing regressions; they simply put the canonical copy of the fix in different places.</p>
+                </section>
+
+                <section id="gitflow-wins" class="blog-section">
+                    <h2>7. Where Gitflow still wins</h2>
+
+                    <p>Trunk-based development gets most of the attention in continuous-delivery circles, but Gitflow is not obsolete — it is a specialised tool, and it still fits several situations better than forcing them through flags and cherry-picks.</p>
+
+                    <ul>
+                        <li><strong>Explicitly versioned software with multiple supported versions.</strong> Desktop applications, on-premise installs, libraries and SDKs, firmware, and embedded systems have customers who choose when to upgrade. You may need to patch <code>v2.3</code> and <code>v2.4</code> at the same time while trunk moves on. Gitflow’s <code>main</code> as production history and <code>hotfix/*</code> branches map directly to that reality. Trunk-based teams can do it with release branches and cherry-picks, but Gitflow makes it the default mental model.</li>
+                        <li><strong>Formal release trains and external QA gates.</strong> Organisations with scheduled release windows, change-advisory boards, staged QA sign-off, or certification processes often want a clearly named stabilisation artefact that corresponds to a release candidate. A release branch is easy to point auditors and QA at; a tag on a moving trunk requires more process discipline to present the same way. Regulated environments can still be trunk-based — especially with short-lived PRs and merge queues that preserve named approvals — but the migration is partly a governance project, not just a Git change.</li>
+                        <li><strong>Long release cycles and slow test automation.</strong> If a full regression pass takes days and release cadence is quarterly, a branch where stabilisation happens is a practical buffer. That is not a reason to stay there forever — it is often a symptom of underinvestment in automation — but switching to trunk-based development before fixing the build is riskier than staying put and improving the pipeline first.</li>
+                        <li><strong>External contributors and integration staging.</strong> Large open-source projects with drive-by pull requests sometimes want an integration branch where maintainers curate what is ready for the next release, separate from the production history. Gitflow’s rules give contributors an unambiguous target. (Plenty of large projects use a simpler PR-to-main flow plus release branches instead; the point is that Gitflow’s structure is a defensible choice, not automatically wrong.)</li>
+                    </ul>
+
+                    <p>Vincent Driessen, who published the original Gitflow model, added a <a href="https://nvie.com/posts/a-successful-git-branching-model/">note of reflection in 2020</a>: the model was conceived in 2010 for versioned software, and for teams doing continuous delivery of web apps he recommends a simpler workflow such as GitHub Flow. He also notes that if you are building explicitly versioned software or supporting multiple versions in the wild, Gitflow “may still be as good of a fit to your team” as it was when he wrote it. That is a fair summary of the trade-off: the branching model should follow the product’s release shape and the team’s automation maturity, not fashion.</p>
+                </section>
+
+                <section id="pitfalls" class="blog-section">
+                    <h2>8. Common pitfalls and fixes</h2>
+
+                    <p>Most failed trunk-based adoptions fail in predictable ways. The topology is easy to copy; the habits are the hard part.</p>
+
+                    <div class="table-scroll" role="region" aria-label="Trunk-based development pitfalls and fixes" tabindex="0">
+                        <table class="branch-table">
+                            <thead>
+                                <tr>
+                                    <th>Pitfall</th>
+                                    <th>What it looks like</th>
+                                    <th>Fix</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <tr>
+                                    <td><strong>Long-lived branches in disguise</strong></td>
+                                    <td>“Short-lived” PRs stay open for a week, collect commits from several developers, or wait on a review queue while trunk moves on.</td>
+                                    <td>Enforce a two-day branch rule, split stories into smaller PRs, use flags and branch by abstraction for the rest, set a review SLA, and track branch age and review wait time.</td>
+                                </tr>
+                                <tr>
+                                    <td><strong>Chronically red trunk</strong></td>
+                                    <td>Failing tests are tolerated, people pull broken <code>HEAD</code>, and everyone works around the noise.</td>
+                                    <td>Revert first, fix forward immediately. Add required checks, a trunk lock or merge queue for races, and a wrapper that pulls the latest known-good commit if needed. Treat a red trunk as a stop-the-line event.</td>
+                                </tr>
+                                <tr>
+                                    <td><strong>Slow or flaky pipelines</strong></td>
+                                    <td>CI takes longer than the interval between commits, results are ignored, and merges race each other.</td>
+                                    <td>Cache builds, tier tests, run impacted tests first, parallelise, quarantine flakes, stub external services, and measure pipeline duration and flake rate as first-class metrics.</td>
+                                </tr>
+                                <tr>
+                                    <td><strong>Thin test coverage</strong></td>
+                                    <td>Bugs are caught in production because there is no automated net; “we’ll add tests later” never arrives.</td>
+                                    <td>Invest before migrating: unit and component tests around core logic, contract and integration tests around boundaries, a small end-to-end suite, coverage monitoring, and required status checks.</td>
+                                </tr>
+                                <tr>
+                                    <td><strong>Feature flag debt</strong></td>
+                                    <td>Dozens of stale flags, nested conditions, untested combinations, and nobody remembers what is on in production.</td>
+                                    <td>Keep a flag registry with owner, purpose, and expiry; separate temporary release flags from operational kill switches; test both states; delete flags and dead code after rollout.</td>
+                                </tr>
+                                <tr>
+                                    <td><strong>Release branch becomes a second develop</strong></td>
+                                    <td>Features are committed to <code>release/1.4</code>, the branch lives for months, and nobody remembers what trunk contains.</td>
+                                    <td>Cut release branches just in time, forbid feature work on them, allow only one-way cherry-picks from trunk, tag and delete after support ends, and automate the branch policy where possible.</td>
+                                </tr>
+                                <tr>
+                                    <td><strong>Reverse cherry-picks</strong></td>
+                                    <td>A fix is made only on an old release branch and never reaches trunk, then regresses in the next release.</td>
+                                    <td>Trunk-first rule with <code>cherry-pick -x</code> and an audit trail; assign a rotating release manager for backports if the volume is high; review what landed on release branches after each cut.</td>
+                                </tr>
+                                <tr>
+                                    <td><strong>Review bottleneck</strong></td>
+                                    <td>PRs pile up faster than humans can review, especially when developers run several coding agents in parallel.</td>
+                                    <td>Keep changes small, automate style/tests/static analysis, prioritise review turnaround, use pair or mob review, add AI-assisted review as a first pass, and limit work in flight per developer and agent.</td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </section>
+
+                <section id="migration" class="blog-section">
+                    <h2>9. Migrating from Gitflow without a big bang</h2>
+
+                    <p>Switching branching models overnight usually produces a worse Gitflow, not a working trunk-based team. A staged migration lets the practices catch up with the topology:</p>
+
+                    <ol>
+                        <li><strong>Measure the current state.</strong> Record deployment frequency, lead time for changes, change failure rate, and mean time to restore, plus branch age, PR wait time, pipeline duration, and flake rate. You need a baseline to know whether the change helped and where the pain actually is.</li>
+                        <li><strong>Shorten feature branches first, on Gitflow.</strong> Start merging features into <code>develop</code> within a couple of days; split large stories; require small PRs; delete branches after merge. If you cannot get branches short-lived on <code>develop</code>, moving to trunk will not fix the cause.</li>
+                        <li><strong>Make the build fast and trustworthy.</strong> Add required checks, fix or quarantine flaky tests, speed up CI with caching and test tiering, and make it easy to build and deploy a known-good commit. Developers must be able to prove locally that their change does not break the build.</li>
+                        <li><strong>Introduce feature flags and branch by abstraction.</strong> Practice keeping unfinished work off the release path without a long branch. Add flag ownership and cleanup habits from day one.</li>
+                        <li><strong>Collapse the integration branches.</strong> Retarget PRs to <code>main</code>, protect it with review and CI, and either freeze or delete <code>develop</code>. If a staged cutover is needed, first make <code>main</code> releasable at any time and keep <code>develop</code> only as a short-lived mirror until teams adjust.</li>
+                        <li><strong>Change the release mechanics.</strong> Move versioning and changelog generation to tags and automated tooling. Stop merging release branches back into the integration branch. Cut release branches just in time, cherry-pick from trunk only, tag before deleting, and use fix-forward deployment if your cadence allows it.</li>
+                        <li><strong>Adjust governance, not just Git.</strong> Keep named approvals where regulation requires them — they fit fine on short-lived PRs or patch-review systems — but shorten the feedback loop and define who can approve, who handles backports, and how branch protection and merge queues work. Automate the rules so the process does not depend on memory.</li>
+                        <li><strong>Scale to the workload.</strong> Very small, high-trust teams may commit straight to trunk; most teams should stay on short-lived PRs; very large or agent-heavy setups should add patch review or merge queues. Revisit the style as commit rate, build time, and review capacity change.</li>
+                    </ol>
+
+                    <p>It is fine to stop partway. “<code>main</code> plus short-lived feature branches plus just-in-time release branches” — close to GitHub Flow with one-way backports — already captures most of the integration benefit without requiring full continuous deployment. The label matters less than whether trunk stays releasable and branches stay short.</p>
+                </section>
+
+                <section id="choosing" class="blog-section">
+                    <h2>10. Choosing in one minute</h2>
+
+                    <div class="note-box">
+                        <h3>Lean trunk-based development when…</h3>
+                        <ul>
+                            <li>You run a web service, SaaS product, or mobile backend that deploys continuously or at least weekly.</li>
+                            <li>You can keep the build and core tests fast and green, and the team is willing to revert or fix forward immediately.</li>
+                            <li>Most users run the latest version, so backporting to old release lines is rare or unnecessary.</li>
+                            <li>You want feature work to stop blocking releases, and are ready to use feature flags and branch by abstraction responsibly.</li>
+                            <li>Merge conflicts and long integration phases are currently eating more time than release coordination.</li>
+                        </ul>
+                    </div>
+
+                    <div class="note-box">
+                        <h3>Lean Gitflow (or a lean hybrid) when…</h3>
+                        <ul>
+                            <li>You ship explicitly versioned software and must support multiple versions in the wild with routine backports.</li>
+                            <li>Releases are scheduled trains with formal QA, certification, or change-control gates that expect a stabilisation artefact.</li>
+                            <li>Your automated test suite is slow or thin and you cannot invest in it before changing process.</li>
+                            <li>You have an external contributor base that benefits from a curated integration branch.</li>
+                            <li>You can still trim the ceremony: short-lived feature branches, just-in-time release branches, no stale branches, and automated backports where possible.</li>
+                        </ul>
+                    </div>
+
+                    <p>The real trade-off is when you pay for integration. Trunk-based development pays continuously, in small installments — a little review, a little merge, a little flag cleanup every day. Gitflow defers the bill to the release branch and the back-merge, where it arrives with interest as conflicts and late integration surprises. Neither model replaces automated tests, code review, or a deployment pipeline; the branching model only decides when you find out that two changes disagree.</p>
+                </section>
+
+                <section id="quick-reference" class="blog-section">
+                    <h2>11. Quick reference</h2>
+
+                    <pre class="code-snippet"><code># Daily loop: short-lived branch off trunk
+git switch main
+git pull --ff-only origin main
+git switch -c feat/small-change
+# ...small commits, run local build and tests...
+git push -u origin feat/small-change
+# PR: green CI + review -&gt; merge to main -&gt; delete branch
+
+# Keep the branch current while it waits (merge into your branch only)
+git fetch origin
+git rebase origin/main          # or: git merge origin/main
+git push --force-with-lease
+
+# Release from trunk (annotated tag = release artefact)
+git switch main &amp;&amp; git pull --ff-only origin main
+git tag -a v1.4.0 -m "Release 1.4.0"
+git push origin v1.4.0
+
+# Just-in-time release branch (only if you need patch releases)
+git switch -c release/1.4 v1.4.0
+git push -u origin release/1.4
+
+# Backport a fix: land it on trunk first, verify, then cherry-pick down
+git switch release/1.4
+git cherry-pick -x &lt;fix-sha&gt;
+git push origin release/1.4
+git tag -a v1.4.1 -m "Release 1.4.1"
+git push origin v1.4.1
+# Never merge release/1.4 back into main; delete it when support ends.</code></pre>
+
+                    <p>If you remember one rule from each model, make them these: in Gitflow, never forget the merge back into <code>develop</code>; in trunk-based development, never let a branch — or a red build — live longer than a day or two.</p>
+
+                    <div class="note-box">
+                        <h3>Sources and further reading</h3>
+                        <ul>
+                            <li><a href="https://www.atlassian.com/it/continuous-delivery/continuous-integration/trunk-based-development">Atlassian — Trunk-based development</a>: definition, Gitflow comparison, and best practices (small batches, feature flags, automated testing, branch limits, daily merges, fast builds).</li>
+                            <li><a href="https://trunkbaseddevelopment.com/">Trunk Based Development</a> by Paul Hammant: the reference site, especially <a href="https://trunkbaseddevelopment.com/5-min-overview/">Five-minute overview</a>, <a href="https://trunkbaseddevelopment.com/styles/">Styles and Trade-offs</a>, <a href="https://trunkbaseddevelopment.com/short-lived-feature-branches/">Short-Lived Feature Branches</a>, <a href="https://trunkbaseddevelopment.com/feature-flags/">Feature Flags</a>, <a href="https://trunkbaseddevelopment.com/branch-by-abstraction/">Branch by Abstraction</a>, <a href="https://trunkbaseddevelopment.com/branch-for-release/">Branch for release</a>, <a href="https://trunkbaseddevelopment.com/release-from-trunk/">Release from trunk</a>, and <a href="https://trunkbaseddevelopment.com/alternative-branching-models/">Alternative branching models</a>.</li>
+                            <li><a href="manual-gitflow-release-process.html">Cutting a Release by Hand: Gitflow with Plain Git</a> — the previous post on this blog, with the manual release and hotfix steps referenced throughout the comparison.</li>
+                            <li><a href="git-branch-naming-conventions.html">Git Branch Naming Conventions</a> — the short-lived branch naming rules used here.</li>
+                            <li>Vincent Driessen, <a href="https://nvie.com/posts/a-successful-git-branching-model/">A successful Git branching model</a> (2010), including the <a href="https://nvie.com/posts/a-successful-git-branching-model/#note-of-reflection-march-5-2020">2020 note of reflection</a>.</li>
+                            <li>For deeper background: <em>Continuous Delivery</em> by Jez Humble and David Farley, and <em>Accelerate</em> by Nicole Forsgren, Jez Humble, and Gene Kim, which discuss trunk-based development as a key practice behind high delivery performance.</li>
+                        </ul>
+                    </div>
+                </section>
+
+                <p>Branching models are not identities. Trunk-based development is the right default for continuously delivered software with a trustworthy pipeline; Gitflow still earns its keep for versioned products with multiple supported releases and formal release gates. What matters is choosing deliberately, keeping branches as short as your risk tolerance allows, and paying the integration cost in small batches rather than at the end.</p>
+            </article>
+
+        </div>
+
+    </div>
+
+    <script type="module" src="../js/main.js"></script>
+
+</body>
+</html>
